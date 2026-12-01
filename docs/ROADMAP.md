@@ -29,19 +29,59 @@ None declared (2026-12-01). No branch, session or open pull request is active fo
 
 _tombstone: 27, 70, 71, 72, 73, 74, 86, 87, 88, 89, 90, 91, 92, 93, 94, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172_
 
-None. Tracks 171A (v1.12.94, [PR #399](https://github.com/kbitz/mind-meld/pull/399), `ca1e3d5`) and 172A (v1.12.95, [PR #400](https://github.com/kbitz/mind-meld/pull/400), `2d42509`) merged, Groups 171 and 172 are retired, and 2.0.0 was released by [PR #401](https://github.com/kbitz/mind-meld/pull/401) (`b1bbaa8`). The four review test-gap intake records those two PRs filed were killed under the PR #391 prune rule, and re-checking the 54 Future entries at `b1bbaa8` found no encountered reproducible bug with a cause found in the code. One Future revisit trigger reads as met ("Retire pre-v0.9.2 conflict-format support in 2.0": the developer opens the 2.0 release line); it stays deferred because the developer has said there is no work to schedule now, and promoting it is the developer's call.
+### Group 173: Retire the pre-v0.9.2 conflict era
+
+_Depends on: none_
+
+**This group delivers:** one conflict direction everywhere: pull stops sweeping for pre-v0.9.2 conflict copies, `mm resolve` loses its second label set, and a rerun after a failed promote can no longer show a newly created file as the remote side.
+
+#### Track 173A: Retire pre-v0.9.2 conflict-format support
+_3 tasks . ~150 LOC . medium risk . 23 files_
+_id: wi-06a869_
+_tier: standard_
+**Outcome:** Pull and `mm resolve` carry only the post-v0.9.2 conflict format. Each pull skips the pre-inversion sweep and fleet version floor, `mm resolve` dispatches one way, and no leftover pre-v0.9.2 copy can be reaped or mislabelled.
+**Supports:** [SPEC](SPEC.md) O1 (sync converges) and the "One user, no compatibility contract" constraint; developer (verbatim), 2026-12-01: "yes let's do the retirement".
+**Done when:** every Acceptance item below holds, with the owner's per-machine `mm conflicts` results recorded in the PR, and `./bin/check --affected` passes.
+
+**Acceptance:**
+1. Before any code is removed, `mm conflicts` on every fleet machine lists no pre-v0.9.2 (`v0-`) conflict copy. The PR records each machine by role with its result; a copy found is resolved with `mm resolve` first.
+2. The pre-inversion era is gone: the `v0-` migration on pull and resolve discovery (`_migrate_pre_inversion_conflict`, the inversion marker, `_INVERSION_SHIPPED_AT`), the `INVERSION_MIN_VERSION` floor in `_check_fleet_version_or_refuse` (its unreadable-`device.json` refusal is a separate decision the plan states), the pre-v0.9.0 `c`/`f` letter rejection, and the pre-inversion branches of resolve's dispatch, the conflict diff and the `mm conflicts` listing.
+3. `_apply_conflict`'s stale-copy cleanup is checked against the removal: it still reaps only same-peer post-inversion copies. A test shows that a leftover `v0-` copy (for example from a restored backup) is never reaped by that cleanup or `mm gc`, never overwritten and never pushed as ordinary content; mm leaves it in place and the output says how to handle it.
+4. A rerun after a failed promote never shows pre-inversion labels for a file another writer created at the original's name (Future entry wi-ac59dd, folded in). A test pins it.
+5. Tests and docs describing the pre-inversion era are removed or updated: `docs/invariants/conflicts.md`, `sync.md` and `README.md`, the AGENTS.md conflict-invariants pointer, and a README Upgrading note.
+
+_touches: src/mind_meld/resolveflow.py, src/mind_meld/pullflow.py, src/mind_meld/manifest.py, src/mind_meld/cli.py, src/mind_meld/conflictdiff.py, src/mind_meld/retention.py, src/mind_meld/devices.py, src/mind_meld/synclog.py, tests/test_conflict_copy.py, tests/test_integration.py, tests/test_conflictdiff.py, tests/test_manifest.py, tests/test_pullflow.py, tests/test_compat_contract.py, tests/test_codex_memory_source.py, tests/test_write_guard_inventory.py, tests/test_docs_routing.py, tests/test_module_boundaries.py, docs/invariants/conflicts.md, docs/invariants/sync.md, docs/invariants/README.md, AGENTS.md, README.md_
+_read-first: docs/invariants/conflicts.md, docs/invariants/README.md, src/mind_meld/resolveflow.py (`_find_conflict_files`, `_migrate_pre_inversion_conflict`, `_resolve_interactive_loop`), src/mind_meld/pullflow.py (`_apply_conflict`, `_check_fleet_version_or_refuse`), src/mind_meld/retention.py_
+_verify: ./bin/check --affected_
+
+_Source: Future wi-06a869 ("Retire pre-v0.9.2 conflict-format support in 2.0": /full-review at `3289de2`, drained 2026-11-15; the developer approved retiring it in the 2.0 line), with wi-ac59dd folded in ("A rerun after a failed promote of a v0- conflict copy shows pre-inversion labels": Track 132D review, drained 2026-11-15). Trigger met by the 2.0.0 release (PR #401). Verified at `12a57d6`: about 335 pre-inversion references across `src/`, `tests/` and `docs/invariants/`, most in `resolveflow.py`, `pullflow.py`, `tests/test_conflict_copy.py` and `tests/test_integration.py`._
+
+- **Confirm no machine holds a `v0-` copy and pin the cleanup.** The owner runs `mm conflicts` on each fleet machine before removal (criterion 1); add the leftover-`v0-` and failed-promote rerun tests (criteria 3 and 4). _tests/test_conflict_copy.py, tests/test_pullflow.py, ~40 lines._ (S)
+- **Remove the pre-inversion code paths and rewrite their callers.** Migration, inversion marker, version floor, `c`/`f` rejection and the pre-inversion dispatch branches (criterion 2), ~450 lines removed plus ~80 lines of caller rewrites. _src/mind_meld/resolveflow.py, src/mind_meld/pullflow.py, src/mind_meld/manifest.py, src/mind_meld/cli.py, src/mind_meld/conflictdiff.py, src/mind_meld/retention.py, src/mind_meld/devices.py, src/mind_meld/synclog.py._ (M)
+- **Remove pre-inversion tests and update the docs.** Criterion 5. _tests/test_conflict_copy.py, tests/test_integration.py, tests/test_conflictdiff.py, tests/test_manifest.py, tests/test_compat_contract.py, tests/test_codex_memory_source.py, tests/test_write_guard_inventory.py, tests/test_docs_routing.py, tests/test_module_boundaries.py, docs/invariants/conflicts.md, docs/invariants/sync.md, docs/invariants/README.md, AGENTS.md, README.md, ~350 lines (del)._ (S)
 
 ### Execution Map
 
-No Groups remain.
+A Track may start once every Track its `_blocked-by:` names has landed, whatever its Group or document order; a Group's ← set is display and adds no wait, and document order is priority, not a gate.
 
-**Total: 0 groups . 0 tracks remaining.**
+Group display adjacency (from the packer / GROUP_DEPS — display only, not a launch gate):
+```
+- Group 173 ← {}
+```
+
+Track detail per group:
+```
+Group 173: Retire the pre-v0.9.2 conflict era
+  +-- Track 173A ........... ~M . 3 tasks
+```
+
+**Total: 1 group . 1 track remaining.**
 
 ---
 
 ## Future
 
-Deferred: docs/roadmap-future.md (54 items)
+Deferred: docs/roadmap-future.md (8 items)
 
 ## Shipped
 
