@@ -4814,15 +4814,18 @@ def resolve(
 
         if path is not None:
             requested = Path(path).expanduser()
-            matches = []
             if manifest.is_pre_inversion_conflict_filename(requested.name):
-                # Match the warned-on directory entry without following its final link.
-                named = requested.parent.resolve() / requested.name
-                matches = [h for h in hits if h[1] == named]
-            if not matches:
+                # A leftover name may only select its own discovered entry.
+                entry_key = resolveflow._leftover_entry_key(requested.absolute())
+                hits = [
+                    h
+                    for h in hits
+                    if h[1].name == requested.name
+                    and resolveflow._leftover_entry_key(h[1]) == entry_key
+                ]
+            else:
                 target = requested.resolve()
-                matches = [h for h in hits if h[1] == target]
-            hits = matches
+                hits = [h for h in hits if h[1] == target]
             if not hits:
                 core._error(f"No conflict file matching: {path}", fix="mm conflicts")
 

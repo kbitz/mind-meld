@@ -292,15 +292,24 @@ def _find_conflict_files(
 def _split_leftover_copies(
     hits: list[tuple[str, Path, Path | None]],
 ) -> tuple[list[tuple[str, Path, Path | None]], list[tuple[str, Path, Path | None]]]:
-    """Separate walkable hits from distinct pre-v0.9.2 leftover paths."""
+    """Separate walkable hits from distinct pre-v0.9.2 leftover entries."""
     walkable: list[tuple[str, Path, Path | None]] = []
-    leftovers: dict[Path, tuple[str, Path, Path | None]] = {}
+    leftovers: dict[tuple[int, int, str] | Path, tuple[str, Path, Path | None]] = {}
     for hit in hits:
         if is_pre_inversion_conflict_filename(hit[1].name):
-            leftovers.setdefault(hit[1], hit)
+            leftovers.setdefault(_leftover_entry_key(hit[1]), hit)
         else:
             walkable.append(hit)
     return walkable, list(leftovers.values())
+
+
+def _leftover_entry_key(path: Path) -> tuple[int, int, str] | Path:
+    """Identify the named directory entry without following its final link."""
+    try:
+        parent = path.parent.stat()
+    except OSError:
+        return path
+    return parent.st_dev, parent.st_ino, path.name
 
 
 def _leftover_copy_warning(cpath: Path, canonical: Path | None) -> str:
@@ -1056,6 +1065,7 @@ def _resolve_interactive_loop(
 __all__ = [
     "_find_conflict_files",
     "_leftover_copy_warning",
+    "_leftover_entry_key",
     "_promote_conflict_file",
     "_promote_target_path",
     "_promote_target_will_sync",

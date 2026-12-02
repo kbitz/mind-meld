@@ -6,7 +6,7 @@ Read BEFORE editing any of these:
 - `src/mind_meld/pullflow.py` — `_apply_fast_forward` / `_ledger_verdict` / `_classify_with_ledger` / `_ApplyReporter` / `_tidy_line_indexes` (see "The pull rule" below)
 - `src/mind_meld/pullplan.py` — `decide` / `Ledger` / `parse_from` / `PullPlanner`
 - `src/mind_meld/core.py` — `_filter_excluded_paths` / `_print_outcome`
-- `src/mind_meld/resolveflow.py` — `_resolve_interactive_loop` / `_record_resolution` / `_links_through` / `_find_conflict_files` / `_split_leftover_copies` / `_leftover_copy_warning` / `_synced_scan_dirs` / `_promote_target_path` / `_promote_conflict_file` / `_promote_target_will_sync`
+- `src/mind_meld/resolveflow.py` — `_resolve_interactive_loop` / `_record_resolution` / `_links_through` / `_find_conflict_files` / `_split_leftover_copies` / `_leftover_entry_key` / `_leftover_copy_warning` / `_synced_scan_dirs` / `_promote_target_path` / `_promote_conflict_file` / `_promote_target_will_sync`
 - `src/mind_meld/manifest.py` — `_canonical_for_conflict` / `parse_conflict_device_short` / `parse_conflict_created_at` / `is_conflict_filename` / `is_pre_inversion_conflict_filename` / `is_v1_conflict_filename` / `grok_memory_path_allowed` / `grok_path_allowed` / `grok_memory_scan_dirs`
 - `src/mind_meld/conflictmtime.py` — `_bump_canonical_mtime_post_resolve` / `_stat_mtime_btime` / `_unchanged_since`
 - `src/mind_meld/conflictdiff.py` — `render_prompt` / `render_banner` / `render_capped_diff` / `count_divergent_lines`
@@ -23,10 +23,12 @@ Tests: `tests/test_conflict_copy.py`, `tests/test_conflictdiff.py`, `tests/test_
 
 **Leftover pre-v0.9.2 (`v0-`) copies.** Pre-v0.9.2 support was retired: mm never renames, migrates, resolves, prompts on, overwrites, or reaps `.sync-conflict-v0-*` copies. They stay excluded from push and pull (`manifest.is_conflict_filename` / `core._filter_excluded_paths`), skipped by `_apply_conflict`'s same-peer cleanup (`_existing_post_inversion_sidecars_from_peer`), and kept by `mm gc --conflicts` (`_gc_old_conflict_files`). `mm conflicts` and `mm resolve` split them out (`_split_leftover_copies`), name each on one `mm: warning:` line (`_leftover_copy_warning`, sanitized through `safety`), leave both copy and original untouched, and do not exit non-zero because of them.
 
-The warning appears once per discovered leftover path, even when configured
-sources overlap. It tells the owner to preserve edits in a separate regular
-file and replace any original link to the copy before deleting the copy by hand.
-`mm resolve PATH` accepts the listed leftover path even if the copy is a symlink.
+The warning appears once per discovered leftover entry, even when overlapping
+sources reach its parent through different paths. It tells the owner to
+preserve edits in a separate regular file and replace any original link to the
+copy before deleting the copy by hand. `mm resolve PATH` matches a leftover
+by its parent directory identity and its own name. A leftover symlink can
+select only its own discovered entry.
 
 **Pull reads one device inventory (Track 87A).** `_refuse_unreadable_devices` takes the pull's single `devices.inventory_devices` result. Only a key-named entry (`devices/<id>.json` holding that id) is a device: a conflict copy of one (`<id>.sync-conflict-...json`, `<id> 2.json`, `(conflicted copy)`), a misnamed file and a body whose id is not its file name are foreign, so a stale copy of a peer's record can neither refuse the pull nor appear as a second device. A key-named entry that is unreadable or shape-invalid refuses by storage key before any pull I/O. One that vanished mid-read is waiting, not corrupt, and does not refuse. Conflict-name rules: `find_conflict_copies` recognizes iCloud, Dropbox and Syncthing names (`manifest.json.sync-conflict-20260101-101010-ABCDEFG.enc`, stacked, or extensionless); `mm-crypto-init.preserved-*` never matches; a candidate gone at validation is skipped silently. See [sync.md](sync.md#syncthing-tolerant-reads-and-waiting-track-87a).
 
