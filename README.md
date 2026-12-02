@@ -203,6 +203,11 @@ the link with a regular file first. Run `mm conflicts` on each machine before
 upgrading and resolve any unprefixed conflict copy carrying a date before
 `20260425` first.
 
+Restoring a backup older than a machine's first v0.9.2+ pull can bring back
+one of those unprefixed copies. A later pull from the same peer can remove it
+when saving a replacement. Restore detection is a
+[SPEC non-goal](docs/SPEC.md#non-goals-and-later-work).
+
 ## Troubleshooting
 
 ### Syncthing stalled
