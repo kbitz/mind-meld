@@ -1944,15 +1944,15 @@ here can come back from a peer. `_pull_core` adds it to `corrupt_peers`
 (see [Status verdict](#status-verdict-and-attended-sync-evidence-track-77a)).
 
 **One device inventory per pull** (`devices.inventory_devices`, `DeviceInventory`:
-`valid`, `dropped`, `vanished`, `foreign`) feeds the fleet gate, peer selection,
-tombstone collection, early returns and the waiting notice, so a replacement
-between two reads cannot make them disagree. A file counts as a device only when
-it is `devices/<id>.json` holding `device_id == <id>`. Conflict copies, misnamed
-files and a body whose id is not its file name are foreign: never a device, never
-a refusal. A key-named unreadable or shape-invalid entry is `dropped` and still
-refuses the pull (Track 5E). A key-named entry that vanished mid-read stays in the
-manifest set (its tombstones still apply) and is skipped only for the version
-check and for pulling its files; it is reported as waiting.
+`valid`, `dropped`, `vanished`, `foreign`) feeds the unreadable-record gate, peer
+selection, tombstone collection, early returns and the waiting notice, so a
+replacement between two reads cannot make them disagree. A file counts as a
+device only when it is `devices/<id>.json` holding `device_id == <id>`.
+Conflict copies, misnamed files and a body whose id is not its file name are
+foreign and do not participate in pull. A key-named unreadable or shape-invalid
+entry is `dropped` and refuses the pull. A key-named entry that vanished mid-read
+stays in the manifest set so its tombstones still apply. Pull skips that peer's
+files and reports the entry as waiting.
 
 **`waiting` outcome.** Per file: `_download_and_apply` maps `StorageNotFound` on a
 blob to `waiting` (an `ApplyOutcome` key). Nothing was applied, nothing failed, no

@@ -100,7 +100,7 @@ mm push             # publish this machine's changes
 mm status           # one-line verdict, then Syncthing and per-machine state
 mm diag             # non-secret diagnostics; runs without a passphrase or config
 mm pull --dry-run   # preview: changes nothing except the lock file
-mm conflicts        # list conflict copies; mm resolve picks a winner for each
+mm conflicts        # list conflict copies and warn about v0- leftovers
 ```
 
 Each command prints one line per thing that happened.
@@ -196,11 +196,12 @@ To roll back to a release that supports your shared folder's format, run `UV_VEN
 0.9.2 and still refuses an unreadable device record. `mm pull` and `mm resolve`
 no longer rename pre-v0.9.2 conflict copies. `mm conflicts` drops the Mode column,
 and `c` and `f` at the `mm resolve` prompt now skip like other unrecognized keys.
-Both commands warn about each leftover `.sync-conflict-v0-` copy and leave it in
-place. Before deleting a leftover by hand, save any edits you want in a separate
-file. If the original links to the copy, replace the link with a regular file
-first. Run `mm conflicts` on each machine before upgrading and resolve any
-unprefixed conflict copy carrying a date before `20260425` first.
+`mm conflicts` and `mm resolve` warn about each leftover `.sync-conflict-v0-`
+copy and leave it in place. Before deleting a leftover by hand, save any edits
+you want in a separate regular file. If the original links to the copy, replace
+the link with a regular file first. Run `mm conflicts` on each machine before
+upgrading and resolve any unprefixed conflict copy carrying a date before
+`20260425` first.
 
 ## Troubleshooting
 

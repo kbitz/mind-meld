@@ -460,10 +460,10 @@ reached the latest release.
 
 ## Upgrade nudge (v0.9.5)
 
-`mind_meld.upgrade` runs a leading-edge version check to move the fleet toward
-the latest tag before fleet-version refusal trips. Single cache file at
-`~/.config/mind-meld/upgrade-state.json`, fcntl-flocked on every read+modify+write
-so transition detection is race-correct under two concurrent mm processes.
+`mind_meld.upgrade` checks for a newer release on eligible sync runs. It uses
+one cache file at `~/.config/mind-meld/upgrade-state.json`, fcntl-flocked on
+every read+modify+write so transition detection is race-correct under two
+concurrent mm processes.
 
 The `mm: notice:` line prints the upgrade command; the user runs it. Since
 v1.3.0 it is the fallback: it prints when the automatic path cannot act (the
