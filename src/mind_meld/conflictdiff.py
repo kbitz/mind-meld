@@ -1,13 +1,12 @@
 """Pure leaf primitives for conflict-resolution prompt rendering.
 
 Two prompt sites consume these helpers:
-* ``_prompt_conflict_choice`` (cli.py) -- inline ``mm pull --conflict-mode prompt``
-* ``_resolve_interactive_loop`` (cli.py) -- the post-pull ``mm resolve`` walk
+* ``_prompt_conflict_choice`` (pullflow.py) -- inline ``mm pull --conflict-mode prompt``
+* ``_resolve_interactive_loop`` (resolveflow.py) -- the post-pull ``mm resolve`` walk
 
-Each site keeps its own dispatch over the canonical-exists / canonical-missing
-and pre-inversion / post-inversion modes (docs/invariants/conflicts.md flags filename-prefix
-dispatch as load-bearing). These helpers handle only the rendering: prompt
-copy, color banners above the diff, and a divergence-line counter.
+Each site keeps its own dispatch over canonical-exists vs canonical-missing.
+These helpers handle only the rendering: prompt copy, color banners above the
+diff, and a divergence-line counter.
 
 All inputs that originate from peer-controlled state (filenames,
 ``device_name``, paths) MUST be sanitized via :func:`mind_meld.safety.safe_str`
@@ -26,14 +25,12 @@ from rich.text import Text
 
 from mind_meld.safety import safe_text
 
-InversionMode = Literal["pre_inversion", "post_inversion"]
 Side = Literal["local", "remote"]
 
 
 def render_prompt(
     canonical_name: str,
     conflict_name: str,
-    mode: InversionMode,
     *,
     merge_available: bool = False,
     merge_conflicts: int = 0,
@@ -43,24 +40,16 @@ def render_prompt(
     local_only_lines: int | None = None,
     remote_only_lines: int | None = None,
 ) -> str:
-    """Return the four- or five-option choice copy for a conflict prompt.
+    """Return the choice copy for a conflict prompt.
 
     ``canonical_name`` and ``conflict_name`` are the bare filenames of the
     two on-disk files. The caller must ``safe_str`` these BEFORE passing
     -- this helper composes them into Rich-markup-bearing strings via
     f-string interpolation.
 
-    Mode semantics (docs/invariants/conflicts.md "Conflict-direction inversion"):
-      * ``post_inversion`` -- canonical holds LOCAL bytes (the everyday
-        case for files produced by mm v0.9.2+).
-      * ``pre_inversion`` -- canonical holds REMOTE bytes (legacy
-        ``v0-`` files migrated from pre-v0.9.2 produced sidecars).
-
-    The ``(s)kip`` and ``(a)bort`` lines are mode-independent. Only
-    ``(l)ocal`` / ``(r)emote`` flip per mode because the on-disk action
-    flips: in post_inversion local-keep is "discard the conflict file",
-    while in pre_inversion local-keep is "promote the conflict file
-    (which holds local bytes) over canonical."
+    Canonical always holds LOCAL bytes and the conflict copy holds REMOTE
+    bytes, so ``(l)ocal`` discards the conflict copy and ``(r)emote``
+    overwrites canonical with bytes from the conflict copy.
 
     ``merge_available`` enables the ``(m)erge`` option line. The caller
     runs ``mind_meld.merge.lcs_merge`` BEFORE calling this and passes
@@ -78,34 +67,21 @@ def render_prompt(
 
     ``newer_available`` enables the ``(n)ewer`` option line: keep whichever
     side has the greater mtime. Only ``mm resolve`` passes
-    ``newer_available=True`` -- the inline pull-time prompt does NOT, because
-    ``_apply_incoming_file`` already skips before prompting when the local
-    file is newer, so "newer" there is always the remote side (= ``(r)``).
+    ``newer_available=True`` -- the inline pull-time prompt does NOT.
     ``newer_desc`` is the caller-composed annotation (e.g. ``REMOTE, 2d
     newer``) shown in parentheses so the user sees what the key will do.
     The caller suppresses ``(n)ewer`` when either mtime is unreadable.
 
     ``local_only_lines`` / ``remote_only_lines`` are the count of unified-
-    diff lines unique to each side (semantic, mode-corrected -- the caller
-    maps the raw diff ``m``/``n`` from ``count_divergent_lines`` to these
-    based on ``mode``). When BOTH are non-None, each destructive choice
-    line gets a ``(drops N ...)`` suffix so the user sees the consequence
-    inline: ``(l)ocal`` drops the peer-only lines (end state = local
-    bytes); ``(r)emote`` drops the local-only lines. Pass ``None`` (the
+    diff lines unique to each side. When BOTH are non-None, each destructive
+    choice line gets a ``(drops N ...)`` suffix so the user sees the
+    consequence inline: ``(l)ocal`` drops the peer-only lines (end state =
+    local bytes); ``(r)emote`` drops the local-only lines. Pass ``None`` (the
     default) for binary-content prompts where the diff was empty.
     """
     show_counts = local_only_lines is not None and remote_only_lines is not None
-    if mode == "post_inversion":
-        local_line = f"  (l)ocal   -> discard {conflict_name}, keep {canonical_name} as-is"
-        remote_line = f"  (r)emote  -> overwrite {canonical_name} with bytes from {conflict_name}"
-    else:
-        local_line = (
-            f"  (l)ocal   -> promote {conflict_name} (your local edits) over {canonical_name}"
-        )
-        remote_line = (
-            f"  (r)emote  -> discard {conflict_name} (your local edits); "
-            f"keep {canonical_name} as-is"
-        )
+    local_line = f"  (l)ocal   -> discard {conflict_name}, keep {canonical_name} as-is"
+    remote_line = f"  (r)emote  -> overwrite {canonical_name} with bytes from {conflict_name}"
     if show_counts:
         # (l)ocal end-state = local bytes; the peer-unique lines are dropped.
         # (r)emote end-state = remote bytes; the local-unique lines are dropped.

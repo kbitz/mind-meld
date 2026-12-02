@@ -1555,7 +1555,7 @@ class TestWarningsSurvivePartialPull:
         monkeypatch.setattr(pullflow, "get_backend", lambda c: None)
         # Track 5E: bypass the fleet-version check + migration sweep so
         # the test stays scoped to corrupt-peer warning routing.
-        monkeypatch.setattr(pullflow, "_check_fleet_version_or_refuse", lambda *a, **kw: None)
+        monkeypatch.setattr(pullflow, "_refuse_unreadable_devices", lambda *a, **kw: None)
         monkeypatch.setattr(resolveflow, "_find_conflict_files", lambda *a, **kw: [])
         monkeypatch.setattr(
             pullflow,
@@ -1664,7 +1664,7 @@ class TestWriteSyncLogBestEffort:
         # other I/O. This unit test stubs get_backend → None to isolate
         # sync-log behavior, so the fleet check has no real backend to
         # query — bypass it.
-        monkeypatch.setattr(pullflow, "_check_fleet_version_or_refuse", lambda *a, **kw: None)
+        monkeypatch.setattr(pullflow, "_refuse_unreadable_devices", lambda *a, **kw: None)
         monkeypatch.setattr(resolveflow, "_find_conflict_files", lambda *a, **kw: [])
         monkeypatch.setattr(
             pullflow,

@@ -127,12 +127,12 @@ Load-bearing invariants live in `docs/invariants/<topic>.md`. Read the relevant 
 | `pullhistory.py` (forensic log) / `statedb.py` / `cli.py:log_cmd` | `docs/invariants/sync.md` and `docs/invariants/auto-upgrade.md` |
 | `pullflow.py:_apply_write` / `pullflow.py:_apply_merge` / `pullflow.py:_apply_conflict` / `pullflow.py:_apply_incoming_file` / `pullflow.py:_apply_fast_forward` (mtime restore + future-clamp) | `docs/invariants/sync.md` |
 | `conflictmtime.py:_restore_mtime_best_effort` / `_MTIME_RESTORE_MAX_SKEW_SECONDS` (future-clamp) | `docs/invariants/sync.md` |
-| `pullflow.py:_apply_conflict` / `pullflow.py:_apply_incoming_file` / `pullflow.py:_apply_fast_forward` / `pullflow.py:_ledger_verdict` / `pullflow.py:_classify_with_ledger` / `pullflow.py:_prompt_conflict_choice` / `pullflow.py:_check_fleet_version_or_refuse` / `pullflow.py:conflict_filename` / `core.py:_filter_excluded_paths` / `pullplan.py:decide` / `Ledger` / `parse_from` / `PullPlanner` | `docs/invariants/conflicts.md` and `docs/invariants/sync.md` (Fast-forward, propagated deletions and anchors) |
+| `pullflow.py:_apply_conflict` / `pullflow.py:_apply_incoming_file` / `pullflow.py:_apply_fast_forward` / `pullflow.py:_ledger_verdict` / `pullflow.py:_classify_with_ledger` / `pullflow.py:_prompt_conflict_choice` / `pullflow.py:_refuse_unreadable_devices` / `pullflow.py:conflict_filename` / `core.py:_filter_excluded_paths` / `pullplan.py:decide` / `Ledger` / `parse_from` / `PullPlanner` | `docs/invariants/conflicts.md` and `docs/invariants/sync.md` (Fast-forward, propagated deletions and anchors) |
 | `retention.py:_gc_old_conflict_files` / `_is_live_conflict` | `docs/invariants/conflicts.md` |
 | `pullflow.py:_deletion_candidates` / `_run_deletions` / `_make_copy_dirs` / `_move_into_copy` / `_copy_then_unlink` / `_remove_owned_copy` / `_own_lookup` / `deleted_clause` / `deleted_detail` / `older_clause` / `ledger_notice` / `retention.py:_gc_deleted_copies` / `DELETED_COPY_DAYS` / `statedb.py:deleted_copies_dir` / `commit_ledger` / `read_peer_bases` / `read_seen` / `ledger_counts` / `core.py:MintGuard` / `compute_mint_guard` / `stamp_left_out` / `observe_anchors` / `publish_anchors` / `stamp_ancestry` / `record_published` / `load_ledger` / `flush_ledger_files` / `commit_ledger` / `ledger_cause` / `manifest.py:scan_roots` / `scan_root_for` / `write_anchor` / `read_anchor` / `ANCHOR_NAME` / `fsutil.py:fsync_file` | `docs/invariants/sync.md` (Fast-forward, propagated deletions and anchors) and `docs/invariants/conflicts.md` (the pull rule) |
 | `syncdiag.py` / `statusflow.py:_fast_forward_state` / (historical sync observations and root diagnostics) | `docs/invariants/sync.md` |
 | `resolveflow.py:_record_resolution` / `core.py:_print_outcome` | `docs/invariants/sync.md` and `docs/invariants/conflicts.md` |
-| `resolveflow.py:_resolve_interactive_loop` / `_links_through` / `_find_conflict_files` / `_migrate_pre_inversion_conflict` / `_ensure_inversion_marker` / `_synced_scan_dirs` / `_promote_target_path` / `_promote_conflict_file` / `_promote_target_will_sync` | `docs/invariants/conflicts.md` |
+| `resolveflow.py:_resolve_interactive_loop` / `_links_through` / `_find_conflict_files` / `_split_leftover_copies` / `_leftover_copy_warning` / `_synced_scan_dirs` / `_promote_target_path` / `_promote_conflict_file` / `_promote_target_will_sync` | `docs/invariants/conflicts.md` |
 | `conflictmtime.py:_bump_canonical_mtime_post_resolve` / `_stat_mtime_btime` / `_unchanged_since` / (both prompt sites share these) | `docs/invariants/conflicts.md` |
 | `pullflow.py:_record_inline_bump` / `pullflow.py:_invalidate_inline_bump` / `pullflow.py:_drain_inline_bumps` / `pullflow.py:_CANONICAL_WRITE_OUTCOMES` / `pullflow.py:_pull_core` / `pullflow.py:_pull_one_source` / `pullflow.py:_download_and_apply` / (`pending_inline_bumps` plumbing and outcome-gated invalidation) | `docs/invariants/conflicts.md` |
 | `conflictdiff.py` (incl. `format_ts` / `format_age_delta` / `newer_side` / `render_time_line` / `render_verdict` / `merge_has_line_structure`) / `merge.py:lcs_merge` / `merge_jsonl` / `_extract_ts` / `manifest.py:_canonical_for_conflict` / `parse_conflict_device_short` / `parse_conflict_created_at` / `is_v1_conflict_filename` / either prompt site's `merge_available` computation | `docs/invariants/conflicts.md` |
@@ -153,7 +153,6 @@ Load-bearing invariants live in `docs/invariants/<topic>.md`. Read the relevant 
 | `config.py:save_config` / `_bootstrap_mm_events_path` | [Test write guard](README.md#test-write-guard); `test_save_config_refuses_protected_root`, `test_events_bootstrap_refuses_protected_root` |
 | `sidecar.py:write` | [Test write guard](README.md#test-write-guard); `test_sidecar_write_refuses_protected_root` |
 | `attemptlog.py:write` | [Test write guard](README.md#test-write-guard); `test_attemptlog_write_refuses_protected_root` |
-| `resolveflow.py:_ensure_inversion_marker` | [Test write guard](README.md#test-write-guard); `test_inversion_marker_refuses_protected_root` |
 | `crypto.py:apply_crypto_init_repair` / `CryptoInitCandidate` / `crypto_init_repair_counts` / `storage/local.py:_needs_fsync` (crypto-init durability) | `docs/invariants/init-devices.md` |
 | `upgrade.py:cached_upgrade_view` / `statusflow.py:status` / `diag` (cached upgrade view; plain-text diag only) / `events_tail.py:_capture_skip_phrase` / `_run_events_tail` / `_run_events_backfill` (capture, tail and init cached upgrade view) | `docs/invariants/auto-upgrade.md` |
 | `pullflow.py:_detect_case_insensitive_fs` / `pullflow.py:_detect_pull_case_collisions` | `docs/invariants/sync.md` |
@@ -304,7 +303,7 @@ marker; it does not establish suite-wide safety.
 | `lockfile.py:acquire_lock` / `devices.py:_devices_write_lock` | lock path before mkdir/open | release preserves lock inode |
 | `config.py:save_config` | config path before parent mkdir | — |
 | `config.py:_bootstrap_mm_events_path` | p before creation loop and before mode-tightening branch | existing 0700 root and inspection never guard |
-| `sidecar.py:write` / `attemptlog.py:write` / `resolveflow.py:_ensure_inversion_marker` | written path before SIDECAR_DIR mkdir | existing inversion marker is a pure read |
+| `sidecar.py:write` / `attemptlog.py:write` | written path before SIDECAR_DIR mkdir | — |
 
 Already guarded: `atomic_write_bytes`, nonempty `flock_append_jsonl`,
 `statedb.connect(read_only=False)` and `locked_json_rmw`. Empty appends remain
@@ -417,7 +416,7 @@ cached raw strings. A refusal in a worker thread need not fail its parent test.
 Raw retention unlinks and empty-directory rmdir (the recovery-copy reaper's `rmtree` is guarded above), crypto conflict-copy,
 and cli stale-copy/quarantine/migration-cleanup deletes stay
 outside this frozen inventory (P3 TODO, revisit on an observed deletion or
-near-miss). So do resolveflow's promotion links and migration/resolution
+near-miss). So do resolveflow's promotion links and resolution
 renames, which **overwrite** canonical files, and conflictmtime's mtime-only
 `os.utime`; the P3 TODO's revisit covers them too. The os.devnull output open is a process sink, not account state.
 New implementation-time finds belong here and in the reviewed census, not in

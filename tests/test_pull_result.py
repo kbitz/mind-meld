@@ -466,19 +466,19 @@ def test_gc_does_not_reap_non_hex_sha_blob(tmp_path, monkeypatch):
 
 class TestAutopullFleetRefusalBreadcrumb:
     """5E ship-fix (F3): a `typer.Exit(1)` raised by
-    `_check_fleet_version_or_refuse` MUST be caught by autopull's
+    `_refuse_unreadable_devices` MUST be caught by autopull's
     `except typer.Exit` branch — NOT by the generic `except Exception`
     that logs the full refusal traceback to autopull.log on every
     Claude Code session start. The breadcrumb outcome must be
     `fleet-refused`, not `failed`."""
 
     def test_autopull_fleet_refusal_writes_clean_breadcrumb(self, tmp_path, monkeypatch):
-        """Mixed-version fleet → autopull exits 0 (silent contract),
+        """Unreadable device record → autopull exits 0 (silent contract),
         writes outcome=fleet-refused, does NOT write to autopull.log."""
         from mind_meld.devices import register_device as _register
         from mind_meld.storage.keys import device_key
 
-        # Standard two-device setup with one peer recorded as pre-v0.9.2.
+        # Standard two-device setup with one unreadable peer device record.
         storage_dir = tmp_path / "storage"
         claude_dir = tmp_path / ".claude"
         _populate_claude(claude_dir)
@@ -486,16 +486,7 @@ class TestAutopullFleetRefusalBreadcrumb:
         backend = LocalBackend(storage_dir)
         bootstrap_crypto_init(backend, PASSPHRASE, argon2_memory_kb=MEMORY_KB)
         _register(backend, "dev-self", "Self")
-        _register(backend, "dev-old", "OldPeer")
-        # Manually plant a stale peer with pre-v0.9.2 version.
-        old_data = {
-            "device_id": "dev-old",
-            "device_name": "OldPeer",
-            "registered": "2026-01-01T00:00:00+00:00",
-            "last_seen": "2026-04-01T00:00:00+00:00",
-            "last_seen_version": "0.9.1",
-        }
-        backend.put(device_key("dev-old"), json.dumps(old_data).encode())
+        backend.put(device_key("dev-old"), b"{not valid json}")
 
         monkeypatch.setattr("mind_meld.config.CONFIG_PATH", config_path)
         _redirect_lock(monkeypatch, tmp_path)

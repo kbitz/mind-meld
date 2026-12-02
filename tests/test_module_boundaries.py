@@ -1115,7 +1115,6 @@ PULLFLOW_DEFINITIONS = frozenset(
     """
     ApplyOutcome
     ConflictMode
-    INVERSION_MIN_VERSION
     PULL_NOT_PREVIEWED
     PullResult
     _ApplyReporter
@@ -1131,7 +1130,6 @@ PULLFLOW_DEFINITIONS = frozenset(
     _apply_incoming_file
     _apply_merge
     _apply_write
-    _check_fleet_version_or_refuse
     _conflict_name_is_free
     _conflict_review_notice
     _detect_case_insensitive_fs
@@ -1157,6 +1155,7 @@ PULLFLOW_DEFINITIONS = frozenset(
     _pull_one_source
     _record_inline_bump
     _record_source_bookkeeping
+    _refuse_unreadable_devices
     _select_devices
     _wait_for_syncthing_delivery
     _warn_apply_failure
@@ -1616,7 +1615,7 @@ def test_status_core_single_ownership_and_qualified_calls():
         assert _unqualified_owner_calls(source, module) == []
     assert len(CORE_DEFINITIONS) == 39 + len(PULL_CORE_DEFINITIONS)
     assert len(STATUSFLOW_DEFINITIONS) == 30
-    assert len(PULLFLOW_DEFINITIONS) == 50
+    assert len(PULLFLOW_DEFINITIONS) == 49
 
 
 def test_init_single_ownership_and_qualified_calls():

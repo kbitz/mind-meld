@@ -486,8 +486,7 @@ def _isolate_skill_links(monkeypatch, tmp_path, request) -> None:
     ``monkeypatch.setenv("HOME", ...)`` looks simpler and is a trap:
     ``importlib.metadata.version("mind-meld")`` resolves from the HOME-derived
     user site-packages, so a moved HOME degrades ``__version__`` to
-    ``0.0.0+dev``, which trips ``_check_fleet_version_or_refuse`` and fails a
-    dozen tests in ``test_integration.py``.
+    ``0.0.0+dev``.
 
     ``test_skill_link.py`` owns its own ``_isolate_paths`` fixture (it moves
     HOME deliberately, because it is testing the installer's real path

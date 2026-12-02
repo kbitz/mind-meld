@@ -631,7 +631,7 @@ class TestPushPullRoundTrip:
 
 
 class TestConflictClockSeparation:
-    """B7 / F1 / F2: v1 mint, fresh-marker device, vanish self-heal."""
+    """B7 / F1 / F2: v1 mint, second-pull stability, vanish self-heal."""
 
     def _make_config(self, tmp_path, storage_dir, claude_dir, device_id, device_name):
         config_path = tmp_path / f"config_{device_id}.toml"
@@ -652,8 +652,7 @@ class TestConflictClockSeparation:
         memory.mkdir(parents=True, exist_ok=True)
         (memory / "user_role.md").write_text(f"---\nname: role\n---\n{role}")
 
-    def _conflict_on_b(self, tmp_path, monkeypatch, *, wipe_marker: bool):
-        from mind_meld import sidecar as sidecar_mod
+    def _conflict_on_b(self, tmp_path, monkeypatch):
         from mind_meld.manifest import is_pre_inversion_conflict_filename, is_v1_conflict_filename
 
         storage_dir = tmp_path / "storage"
@@ -679,10 +678,6 @@ class TestConflictClockSeparation:
         role_b.write_text("---\nname: role\n---\nSomething else entirely")
         os.utime(role_b, (time.time() - 3600, time.time() - 3600))
 
-        if wipe_marker:
-            marker = sidecar_mod.SIDECAR_DIR / "inversion-installed-at"
-            marker.unlink(missing_ok=True)
-
         monkeypatch.setattr("mind_meld.config.CONFIG_PATH", config_a)
         (claude_a / "projects" / "-Users-user-myapp" / "memory" / "user_role.md").write_text(
             "---\nname: role\n---\nEven newer from A"
@@ -700,11 +695,11 @@ class TestConflictClockSeparation:
         assert role_b.read_text() == "---\nname: role\n---\nSomething else entirely"
         return config_b, role_b, sidecar
 
-    def test_fresh_marker_device_does_not_migrate_on_next_pull(self, tmp_path, monkeypatch):
-        """B7: inversion-installed-at = now; sidecar survives a second pull."""
+    def test_v1_sidecar_keeps_name_on_next_pull(self, tmp_path, monkeypatch):
+        """B7: sidecar keeps its name after a second pull."""
         from mind_meld.manifest import is_pre_inversion_conflict_filename, is_v1_conflict_filename
 
-        config_b, _role_b, sidecar = self._conflict_on_b(tmp_path, monkeypatch, wipe_marker=True)
+        config_b, _role_b, sidecar = self._conflict_on_b(tmp_path, monkeypatch)
         name_before = sidecar.name
         monkeypatch.setattr("mind_meld.config.CONFIG_PATH", config_b)
         assert runner.invoke(app, ["pull"]).exit_code == 0
@@ -722,7 +717,7 @@ class TestConflictClockSeparation:
         recorded it, so a removed sidecar is a decision and never resurrected (Track 91A;
         the old rule re-created it on every pull). Without a base the old rule runs.
         """
-        config_b, role_b, sidecar = self._conflict_on_b(tmp_path, monkeypatch, wipe_marker=False)
+        config_b, role_b, sidecar = self._conflict_on_b(tmp_path, monkeypatch)
         sidecar.unlink()
         _move_state_db_aside()  # B's base is gone: today's rule applies
         monkeypatch.setattr("mind_meld.config.CONFIG_PATH", config_b)
@@ -733,7 +728,7 @@ class TestConflictClockSeparation:
 
     def test_unlinked_sidecar_stays_gone_while_the_base_holds(self, tmp_path, monkeypatch):
         """The with-base counterpart: removing a settled conflict copy resolves it."""
-        config_b, role_b, sidecar = self._conflict_on_b(tmp_path, monkeypatch, wipe_marker=False)
+        config_b, role_b, sidecar = self._conflict_on_b(tmp_path, monkeypatch)
         kept = role_b.read_bytes()
         sidecar.unlink()
         monkeypatch.setattr("mind_meld.config.CONFIG_PATH", config_b)
@@ -744,7 +739,7 @@ class TestConflictClockSeparation:
         assert " ".join(pulled.output.split()).startswith("Pull: no changes.")
 
     def test_status_mentions_unresolved_conflicts(self, tmp_path, monkeypatch):
-        config_b, _role, _sidecar = self._conflict_on_b(tmp_path, monkeypatch, wipe_marker=False)
+        config_b, _role, _sidecar = self._conflict_on_b(tmp_path, monkeypatch)
         monkeypatch.setattr("mind_meld.config.CONFIG_PATH", config_b)
         result = runner.invoke(app, ["status"])
         assert result.exit_code == 0, result.output
@@ -3180,14 +3175,10 @@ class TestMmLogCommand:
         assert "No log entries" in result.output
 
 
-class TestInversion5E:
-    """Track 5E IRON RULE regression pins.
-
-    Pins the conflict-direction inversion (canonical = local, sidecar =
-    remote), the strict pull-start fleet-version refusal, the dual-mode
-    resolve dispatch by filename prefix, and the pre-inversion file
-    migration. Failing these tests blocks ship.
-    """
+class TestUnreadableDeviceRefusal:
+    """Pull refuses unreadable/shape-invalid key-named device records before
+    applying anything, while peers with old, missing, or malformed
+    last_seen_version are allowed."""
 
     def _make_claude_config(self, tmp_path, storage_dir, claude_dir, device_id, device_name):
         config_path = tmp_path / f"config_{device_id}.toml"
@@ -3214,24 +3205,35 @@ class TestInversion5E:
     @pytest.mark.parametrize(
         "peer,exit_code,needles",
         [
-            # Peer's last_seen_version < INVERSION_MIN_VERSION: refuse before any
-            # I/O, naming the peer and the threshold.
+            # Pre-0.9.2 version no longer refuses.
             (
                 {"last_seen": "2026-04-01T00:00:00+00:00", "last_seen_version": "0.9.1"},
-                1,
-                ("OldPeer", pullflow.INVERSION_MIN_VERSION),
+                0,
+                (),
             ),
-            # Active peer (last_seen present) but no last_seen_version: refuse.
-            ({"last_seen": "2026-04-01T00:00:00+00:00"}, 1, ("OldPeer",)),
-            # Inactive peer (registered, never pushed): no last_seen, allow.
+            # Missing last_seen_version no longer refuses.
+            ({"last_seen": "2026-04-01T00:00:00+00:00"}, 0, ()),
+            # Malformed last_seen_version no longer refuses.
+            (
+                {"last_seen": "2026-04-01T00:00:00+00:00", "last_seen_version": "not-a-ver"},
+                0,
+                (),
+            ),
+            # Inactive peer (registered, never pushed): allow.
             ({}, 0, ()),
-            # Dropped peer (corrupt device.json): refuse and cite the storage key.
-            (b"{not valid json}", 1, ("dev-old",)),
+            # Dropped peer (corrupt device.json): refuse, cite storage key and fix line.
+            (b"{not valid json}", 1, ("devices/dev-old.json", "Run:")),
         ],
-        ids=["pre-inversion", "version-missing", "inactive", "corrupt-device-json"],
+        ids=[
+            "pre-0.9.2",
+            "version-missing",
+            "version-malformed",
+            "inactive",
+            "corrupt-device-json",
+        ],
     )
-    def test_pull_fleet_version_gate(self, tmp_path, monkeypatch, peer, exit_code, needles):
-        """Mixed-version gate: mm pull refuses (exit 1, naming the peer) or proceeds."""
+    def test_pull_unreadable_device_gate(self, tmp_path, monkeypatch, peer, exit_code, needles):
+        """mm pull refuses unreadable key-named device.json (exit 1) and allows old versions."""
         from mind_meld.devices import register_device as _register
         from mind_meld.storage.keys import device_key
 
@@ -3266,53 +3268,42 @@ class TestInversion5E:
         for needle in needles:
             assert needle in combined
 
-    def test_pre_inversion_file_resolves_under_v0_dispatch(self, tmp_path, monkeypatch):
-        """A `v0-`-prefixed file (sidecar = local, canonical = remote) routes
-        through the pre-inversion arm of the dual dispatch: (l)ocal renames
-        sidecar over canonical, recovering local edits."""
-        from mind_meld.resolveflow import _resolve_interactive_loop
 
-        canonical = tmp_path / "doc.md"
-        canonical.write_bytes(b"remote content")  # pre-inversion: canonical = remote
-        # `v0-`-prefixed sidecar — pre-inversion semantics.
-        sidecar = tmp_path / "doc.sync-conflict-v0-20260420-120000-devA1234.md"
-        sidecar.write_bytes(b"local content")
+class TestInversion5E:
+    """Track 5E conflict-direction pins."""
 
-        monkeypatch.setattr(typer, "prompt", lambda *a, **kw: "l")
-        _resolve_interactive_loop([("s1", sidecar, canonical)])
+    def _make_claude_config(self, tmp_path, storage_dir, claude_dir, device_id, device_name):
+        config_path = tmp_path / f"config_{device_id}.toml"
+        config = {
+            "device": {"id": device_id, "name": device_name},
+            "storage": {"path": str(storage_dir)},
+            "sync": {
+                "max_file_size": 52_428_800,
+                "sources": [{"name": "claude", "path": str(claude_dir), "type": "claude"}],
+            },
+            "crypto": {"argon2_memory_kb": MEMORY_KB},
+        }
+        save_config(config, config_path)
+        return config_path
 
-        # (l) under v0- prefix = sidecar.rename(canonical). Local recovered.
-        assert canonical.read_bytes() == b"local content"
-        assert not sidecar.exists()
+    def _bootstrap(self, storage_dir):
+        backend = LocalBackend(storage_dir)
+        bootstrap_crypto_init(backend, PASSPHRASE, argon2_memory_kb=MEMORY_KB)
+        return backend
 
-    def test_pre_inversion_file_keep_remote_unlinks_local_sidecar(self, tmp_path, monkeypatch):
-        """A `v0-`-prefixed file with (r)emote choice: canonical IS remote,
-        so we drop the local sidecar."""
-        from mind_meld.resolveflow import _resolve_interactive_loop
-
-        canonical = tmp_path / "doc.md"
-        canonical.write_bytes(b"remote content")
-        sidecar = tmp_path / "doc.sync-conflict-v0-20260420-120000-devA1234.md"
-        sidecar.write_bytes(b"local content")
-
-        monkeypatch.setattr(typer, "prompt", lambda *a, **kw: "r")
-        _resolve_interactive_loop([("s1", sidecar, canonical)])
-
-        assert canonical.read_bytes() == b"remote content"
-        assert not sidecar.exists()
+    def _activate(self, monkeypatch, config_path):
+        monkeypatch.setattr("mind_meld.config.CONFIG_PATH", config_path)
 
     def test_mm_conflicts_is_read_only(self, tmp_path, monkeypatch):
-        """mm conflicts must NOT migrate pre-inversion files — codex-2 #5
-        race against autopull. The sidecar's filename stays unchanged."""
+        """mm conflicts is read-only and never renames conflict copies."""
         storage_dir = tmp_path / "storage"
         claude_dir = tmp_path / ".claude"
         memory = claude_dir / "projects" / "-Users-user-app" / "memory"
         memory.mkdir(parents=True)
         canonical = memory / "role.md"
-        canonical.write_bytes(b"remote content")
-        # Pre-inversion-style sidecar WITHOUT the v0- prefix.
-        legacy = memory / "role.sync-conflict-20260420-120000-devA1234.md"
-        legacy.write_bytes(b"local content")
+        canonical.write_bytes(b"local content")
+        copy = memory / "role.sync-conflict-20260420-120000-devA1234.md"
+        copy.write_bytes(b"remote content")
 
         backend = self._bootstrap(storage_dir)
         register_device(backend, "dev-self", "Self")
@@ -3324,51 +3315,8 @@ class TestInversion5E:
 
         result = runner.invoke(app, ["conflicts"])
         assert result.exit_code == 0, result.output
-        # Filename UNCHANGED — no migration happened.
-        assert legacy.exists()
+        assert copy.exists()
         assert not (memory / "role.sync-conflict-v0-20260420-120000-devA1234.md").exists()
-
-    def test_mm_resolve_migrates_pre_inversion_files(self, tmp_path, monkeypatch):
-        """mm resolve runs under the lockfile and DOES migrate pre-inversion
-        files to the v0- prefix on first discovery — but only when the
-        file's mtime predates the inversion-install marker (5E ship-fix
-        gate; see _ensure_inversion_marker)."""
-        storage_dir = tmp_path / "storage"
-        claude_dir = tmp_path / ".claude"
-        memory = claude_dir / "projects" / "-Users-user-app" / "memory"
-        memory.mkdir(parents=True)
-        canonical = memory / "role.md"
-        canonical.write_bytes(b"remote content")
-        legacy = memory / "role.sync-conflict-20260420-120000-devA1234.md"
-        legacy.write_bytes(b"local content")
-        # Backdate the legacy file to simulate a real pre-v0.9.2 conflict
-        # produced before the install marker was created.
-        old = time.time() - 86400  # 1 day ago
-        os.utime(legacy, (old, old))
-
-        # Redirect SIDECAR_DIR so the inversion marker lands in tmp_path.
-        sidecar_dir = tmp_path / "sidecar"
-        monkeypatch.setattr("mind_meld.sidecar.SIDECAR_DIR", sidecar_dir)
-
-        backend = self._bootstrap(storage_dir)
-        register_device(backend, "dev-self", "Self")
-        config_path = self._make_claude_config(
-            tmp_path, storage_dir, claude_dir, "dev-self", "Self"
-        )
-        self._activate(monkeypatch, config_path)
-        monkeypatch.setattr("mind_meld.config.LOCK_PATH", tmp_path / "lock")
-        monkeypatch.setattr("mind_meld.lockfile.LOCK_PATH", tmp_path / "lock")
-        monkeypatch.setenv("MINDMELD_PASSPHRASE", PASSPHRASE)
-        # User picks 's' (skip; both files left on disk -- no mutation).
-        monkeypatch.setattr(typer, "prompt", lambda *a, **kw: "s")
-
-        result = runner.invoke(app, ["resolve"])
-        assert result.exit_code == 0, result.output
-        # Migration happened — old name is gone, v0- name exists.
-        assert not legacy.exists()
-        migrated = memory / "role.sync-conflict-v0-20260420-120000-devA1234.md"
-        assert migrated.exists()
-        assert migrated.read_bytes() == b"local content"
 
     def _setup_empty_conflicts_env(self, tmp_path, monkeypatch):
         storage_dir = tmp_path / "storage"
@@ -3426,9 +3374,9 @@ class TestInversion5E:
             config_calls.append(read_only)
             return real_get_config(read_only=read_only)
 
-        def spy_find(config, *, migrate_pre_inversion: bool = False):
-            find_calls.append(migrate_pre_inversion)
-            return real_find(config, migrate_pre_inversion=migrate_pre_inversion)
+        def spy_find(config):
+            find_calls.append(True)
+            return real_find(config)
 
         def spy_release():
             release_calls.append(True)
@@ -3443,16 +3391,13 @@ class TestInversion5E:
         assert result.stdout == expected_stdout
         assert result.stderr == ""
 
-        marker = cli_module.resolveflow._inversion_marker_path()
-        assert not marker.exists()
+        assert find_calls == [True]
         if command == "conflicts":
             assert config_calls == [True]
-            assert find_calls == [False]
             assert release_calls == []
             assert not lock_path.exists()
         else:
             assert config_calls == [False]
-            assert find_calls == [True]
             assert len(release_calls) == 1
             lockfile.acquire_lock()
             lockfile.release_lock()
@@ -3513,7 +3458,7 @@ class TestInversion5E:
         )
         assert len(release_calls) == 1
         if has_other_conflict:
-            assert (memory / "role.sync-conflict-v0-20260420-120000-devA1234.md").exists()
+            assert (memory / "role.sync-conflict-20260420-120000-devA1234.md").exists()
         lockfile.acquire_lock()
         lockfile.release_lock()
 
@@ -3533,8 +3478,8 @@ class TestInversion5E:
         real_find = cli_module.resolveflow._find_conflict_files
         found: list[list[str]] = []
 
-        def spy_find(config, *, migrate_pre_inversion: bool = False):
-            hits = real_find(config, migrate_pre_inversion=migrate_pre_inversion)
+        def spy_find(config):
+            hits = real_find(config)
             found.append([h[1].name for h in hits])
             return hits
 
@@ -3578,10 +3523,8 @@ class TestInversion5E:
         assert "[dim]" not in result.output
         assert "delete files manually" not in result.output
         if has_pre_inversion:
-            assert result.stderr == (
-                "mm: notice: pre-v0.9.2 conflict files are listed; mm resolve renames "
-                "them to the current naming before resolving.\n"
-            )
+            assert result.stderr.startswith("mm: warning: ")
+            assert v0.name in result.stderr
             assert v0.exists()
         else:
             assert result.stderr == ""
@@ -3590,8 +3533,6 @@ class TestInversion5E:
 class TestShipFixes5E:
     """Pre-landing review fixes (5E ship-fix). Pinned per IRON RULE.
 
-    F1: post-inversion files must NOT be migrated to v0- on consecutive
-        pulls (silent data loss caught by /ship adversarial review).
     F4: autopull (quiet=True) must NOT log "excluded" records — the
         1MB pullhistory cap rotates within hours under hourly hooks.
     """
@@ -3617,196 +3558,6 @@ class TestShipFixes5E:
         }
         save_config(config, config_path)
         return config_path
-
-    def test_post_inversion_file_not_migrated_on_consecutive_runs(self, tmp_path, monkeypatch):
-        """F1 ship-blocker: a fresh post-inversion conflict file (mtime
-        AFTER the install marker) MUST NOT be renamed to v0- by the
-        next pull's migration sweep. Without the mtime gate,
-        `_resolve_interactive_loop`'s prefix-based dispatch would
-        silently flip the (l)/(r) ops and destroy local edits."""
-        from mind_meld.manifest import is_pre_inversion_conflict_filename
-        from mind_meld.resolveflow import _ensure_inversion_marker, _migrate_pre_inversion_conflict
-
-        sidecar_dir = tmp_path / "sidecar"
-        monkeypatch.setattr("mind_meld.sidecar.SIDECAR_DIR", sidecar_dir)
-
-        # Stamp the install marker first (simulates a v0.9.2 install
-        # that has run at least one pull/resolve before).
-        marker_ts = _ensure_inversion_marker()
-        assert marker_ts is not None
-
-        # Now produce a fresh post-inversion sidecar via _apply_conflict's
-        # path-builder. Mtime will be NOW (i.e. >= marker_ts).
-        canonical = tmp_path / "doc.md"
-        canonical.write_bytes(b"local content")
-        sidecar_path = pullflow.conflict_filename(canonical, "devAAAA1234")
-        sidecar_path.write_bytes(b"remote bytes from peer")
-        # Migration sweep must NOT rename this file.
-        result = _migrate_pre_inversion_conflict(sidecar_path)
-        assert result == sidecar_path
-        assert sidecar_path.exists()
-        assert not is_pre_inversion_conflict_filename(sidecar_path.name)
-        # And the v0- variant must NOT have been created.
-        v0_variant = sidecar_path.with_name(
-            sidecar_path.name.replace(".sync-conflict-", ".sync-conflict-v0-")
-        )
-        assert not v0_variant.exists()
-        # Sanity: sidecar_dir / "inversion-installed-at" exists with 0600.
-        marker_path = sidecar_dir / "inversion-installed-at"
-        assert marker_path.exists()
-        import stat as _stat
-
-        assert _stat.S_IMODE(marker_path.stat().st_mode) == 0o600
-
-    def test_backdated_peer_mtime_does_not_migrate_v1_sidecar(self, tmp_path, monkeypatch):
-        """B6: a fresh sidecar carrying a 90-day peer mtime is NOT migrated."""
-        from mind_meld.manifest import is_pre_inversion_conflict_filename, is_v1_conflict_filename
-        from mind_meld.resolveflow import _ensure_inversion_marker, _migrate_pre_inversion_conflict
-
-        sidecar_dir = tmp_path / "sidecar"
-        monkeypatch.setattr("mind_meld.sidecar.SIDECAR_DIR", sidecar_dir)
-        marker_ts = _ensure_inversion_marker()
-        assert marker_ts is not None
-        canonical = tmp_path / "doc.md"
-        canonical.write_bytes(b"local")
-        sidecar_path = pullflow.conflict_filename(canonical, "devAAAA1234")
-        sidecar_path.write_bytes(b"remote")
-        ancient = time.time() - 90 * 86400
-        os.utime(sidecar_path, (ancient, ancient))
-        assert ancient < marker_ts
-        result = _migrate_pre_inversion_conflict(sidecar_path)
-        assert result == sidecar_path
-        assert sidecar_path.exists()
-        assert is_v1_conflict_filename(sidecar_path.name)
-        assert not is_pre_inversion_conflict_filename(sidecar_path.name)
-
-    def test_unprefixed_sidecar_newer_than_marker_not_migrated_despite_old_mtime(
-        self, tmp_path, monkeypatch
-    ):
-        """Filename-clock gate, not the v1 short-circuit: unprefixed post-
-        inversion files with a filename timestamp after the marker must
-        not be v0-tagged even when st_mtime is ancient."""
-        from datetime import datetime, timezone
-
-        from mind_meld.manifest import is_pre_inversion_conflict_filename
-        from mind_meld.resolveflow import _ensure_inversion_marker, _migrate_pre_inversion_conflict
-
-        sidecar_dir = tmp_path / "sidecar"
-        monkeypatch.setattr("mind_meld.sidecar.SIDECAR_DIR", sidecar_dir)
-        marker_ts = _ensure_inversion_marker()
-        assert marker_ts is not None
-        future = datetime.fromtimestamp(marker_ts + 3600, tz=timezone.utc).strftime("%Y%m%d-%H%M%S")
-        sidecar = tmp_path / f"doc.sync-conflict-{future}-devA1234.md"
-        sidecar.write_bytes(b"remote")
-        os.utime(sidecar, (marker_ts - 90 * 86400, marker_ts - 90 * 86400))
-        result = _migrate_pre_inversion_conflict(sidecar)
-        assert result == sidecar
-        assert sidecar.exists()
-        assert not is_pre_inversion_conflict_filename(sidecar.name)
-
-    def test_unprefixed_post_inversion_not_migrated_when_marker_is_recreated(
-        self, tmp_path, monkeypatch
-    ):
-        """A sidecar minted after v0.9.2 (unprefixed, filename 2026-08)
-        must not be v0-tagged when inversion-installed-at is recreated
-        as 'now'."""
-        from mind_meld.manifest import is_pre_inversion_conflict_filename
-        from mind_meld.resolveflow import _ensure_inversion_marker, _migrate_pre_inversion_conflict
-
-        sidecar_dir = tmp_path / "sidecar"
-        monkeypatch.setattr("mind_meld.sidecar.SIDECAR_DIR", sidecar_dir)
-        _ensure_inversion_marker()
-        sidecar = tmp_path / "doc.sync-conflict-20260815-120000-devA1234.md"
-        sidecar.write_bytes(b"remote")
-        result = _migrate_pre_inversion_conflict(sidecar)
-        assert result == sidecar
-        assert sidecar.exists()
-        assert not is_pre_inversion_conflict_filename(sidecar.name)
-
-    def test_unparseable_filename_refuses_to_migrate(self, tmp_path, monkeypatch):
-        """B8: unparseable filename → refuse, not fall back to st_mtime."""
-        from mind_meld.resolveflow import _ensure_inversion_marker, _migrate_pre_inversion_conflict
-
-        sidecar_dir = tmp_path / "sidecar"
-        monkeypatch.setattr("mind_meld.sidecar.SIDECAR_DIR", sidecar_dir)
-        _ensure_inversion_marker()
-        legacy = tmp_path / "doc.sync-conflict-20261345-999999-devA1234.md"
-        legacy.write_bytes(b"x")
-        old = time.time() - 86400
-        os.utime(legacy, (old, old))
-        result = _migrate_pre_inversion_conflict(legacy)
-        assert result == legacy
-        assert legacy.exists()
-
-    def test_double_infix_does_not_accrete_v0(self, tmp_path, monkeypatch):
-        """B9 / E2: rindex inserts v0- at the LAST infix, once."""
-        from mind_meld.manifest import is_pre_inversion_conflict_filename
-        from mind_meld.resolveflow import _ensure_inversion_marker, _migrate_pre_inversion_conflict
-
-        sidecar_dir = tmp_path / "sidecar"
-        monkeypatch.setattr("mind_meld.sidecar.SIDECAR_DIR", sidecar_dir)
-        _ensure_inversion_marker()
-        original = tmp_path / ("notes.sync-conflict-log.sync-conflict-20260101-000000-abcd1234.md")
-        original.write_bytes(b"divergent")
-        first = _migrate_pre_inversion_conflict(original)
-        assert first != original
-        assert first.name == (
-            "notes.sync-conflict-log.sync-conflict-v0-20260101-000000-abcd1234.md"
-        )
-        assert is_pre_inversion_conflict_filename(first.name)
-        second = _migrate_pre_inversion_conflict(first)
-        third = _migrate_pre_inversion_conflict(second)
-        assert second == first
-        assert third == first
-        assert first.exists()
-        assert not original.exists()
-
-    def test_pre_inversion_file_still_migrated_when_older_than_marker(self, tmp_path, monkeypatch):
-        """F1 fix complement: pre-existing legacy files (mtime < marker)
-        must still be migrated. The fix is a SAFETY gate, not a
-        disable-migration switch."""
-        from mind_meld.manifest import is_pre_inversion_conflict_filename
-        from mind_meld.resolveflow import _ensure_inversion_marker, _migrate_pre_inversion_conflict
-
-        sidecar_dir = tmp_path / "sidecar"
-        monkeypatch.setattr("mind_meld.sidecar.SIDECAR_DIR", sidecar_dir)
-
-        # Create a legacy file BEFORE the marker exists, then backdate
-        # it to simulate a real pre-v0.9.2 file from the past.
-        legacy = tmp_path / "doc.sync-conflict-20260420-120000-devA1234.md"
-        legacy.write_bytes(b"local bytes from pre-v0.9.2")
-        old = time.time() - 86400
-        os.utime(legacy, (old, old))
-
-        # Now stamp the marker (mtime < marker).
-        marker_ts = _ensure_inversion_marker()
-        assert marker_ts is not None
-        assert old < marker_ts
-
-        # Migration sweep must rename it.
-        result = _migrate_pre_inversion_conflict(legacy)
-        assert result != legacy
-        assert is_pre_inversion_conflict_filename(result.name)
-        assert not legacy.exists()
-        assert result.read_bytes() == b"local bytes from pre-v0.9.2"
-
-    def test_marker_failure_degrades_to_no_migration(self, tmp_path, monkeypatch):
-        """F1 fail-safe: if `_ensure_inversion_marker` returns None (perms,
-        disk full, parse error), `_migrate_pre_inversion_conflict` must
-        return the original path unchanged. Mass re-tagging on a broken
-        marker would be the original CRITICAL bug all over again."""
-        from mind_meld.resolveflow import _migrate_pre_inversion_conflict
-
-        legacy = tmp_path / "doc.sync-conflict-20260420-120000-devA1234.md"
-        legacy.write_bytes(b"local bytes")
-        old = time.time() - 86400
-        os.utime(legacy, (old, old))
-
-        # Force the marker helper to return None.
-        monkeypatch.setattr("mind_meld.resolveflow._ensure_inversion_marker", lambda: None)
-        result = _migrate_pre_inversion_conflict(legacy)
-        assert result == legacy
-        assert legacy.exists()
 
     def test_autopull_does_not_log_excluded_paths(self, tmp_path, monkeypatch):
         """F4 ship-fix: autopull (quiet=True) skips the per-excluded-path
@@ -10575,18 +10326,18 @@ def test_inspection_variants62(preview62, argv):
     assert result.exit_code == 0, result.output
 
 
-def test_real_pull_keeps_migration_and_history62(preview62):
-    from mind_meld import resolveflow
+def test_real_pull_keeps_history_without_migration62(preview62):
+    from mind_meld import sidecar
 
     result = runner.invoke(app, ["pull"])
     assert result.exit_code == 0, (result.output, result.exception)
-    assert not preview62["legacy"].exists()
-    assert (
+    assert preview62["legacy"].exists()
+    assert not (
         preview62["legacy"]
         .with_name(preview62["legacy"].name.replace("sync-conflict-", "sync-conflict-v0-"))
         .exists()
     )
-    assert resolveflow._inversion_marker_path().exists()
+    assert not (sidecar.SIDECAR_DIR / "inversion-installed-at").exists()
     rows = preview62["history"]()
     assert any(row.get("action") == "excluded" for row in rows)
 
@@ -10851,7 +10602,7 @@ def test_preview_tty_notice62(preview62, monkeypatch, command):
         in _preview_text(result)
     )
     assert preview62["legacy"].exists()
-    assert not cli_module.resolveflow._inversion_marker_path().exists()
+    assert not (cli_module.sidecar.SIDECAR_DIR / "inversion-installed-at").exists()
     assert preview62["history"]() == preview62["history_baseline"]
 
 
@@ -10877,9 +10628,7 @@ def test_refusal_paths62(preview62, monkeypatch, case):
     argv = ["pull", "--dry-run"]
     if case == "fleet":
         key = device_key("dev-b")
-        data = json.loads(env["backend"].get(key))
-        data["last_seen_version"] = "0.8.0"
-        env["backend"].put(key, json.dumps(data).encode())
+        env["backend"].put(key, b"{not valid json}")
     elif case == "device":
         argv += ["--from", "missing"]
     elif case == "gc-corrupt":

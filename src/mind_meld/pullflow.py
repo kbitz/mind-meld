@@ -36,7 +36,6 @@ from pathlib import Path
 from typing import Any, Literal
 
 import typer
-from packaging.version import InvalidVersion, Version
 from rich.progress import BarColumn, MofNCompleteColumn, Progress, TextColumn, TimeElapsedColumn
 
 from mind_meld import config as _config_module
@@ -49,7 +48,6 @@ from mind_meld import (
     projectid,
     pullhistory,
     pullplan,
-    resolveflow,
     retention,
     safety,
     statedb,
@@ -159,16 +157,6 @@ _SETTLING_OUTCOMES: frozenset[ApplyOutcome] = frozenset(
 )
 _SEEN_ONLY_OUTCOMES: frozenset[ApplyOutcome] = frozenset({"conflicted", "kept"})
 _UNION_OUTCOMES: frozenset[ApplyOutcome] = frozenset({"merged", "merged-via-lcs"})
-
-
-# Track 5E (v0.9.2 BREAKING): minimum peer version required for safe pull.
-# v0.9.2 inverted the conflict-direction semantics — a peer running an
-# older mm would produce conflict files under the OLD direction (canonical
-# = remote, sidecar = local), but a v0.9.2 puller dispatches by filename
-# prefix (`v0-` = pre-inversion, no prefix = post-inversion) and would
-# silently mis-resolve the peer's just-produced files. Refuse the pull
-# until every peer reports last_seen_version >= this constant.
-INVERSION_MIN_VERSION = "0.9.2"
 
 
 @dataclass
@@ -310,9 +298,8 @@ class PullResult:
 
 
 PULL_NOT_PREVIEWED = (
-    "Not previewed: renaming pre-v0.9.2 conflict files to the v0- prefix, "
-    "pull-history rows, per-project .mind-meld-log.md sync logs, cleanup of "
-    "merged manifest conflict copies in storage, blob download and decrypt failures, "
+    "Not previewed: pull-history rows, per-project .mind-meld-log.md sync logs, "
+    "cleanup of merged manifest conflict copies in storage, blob download and decrypt failures, "
     "and blobs the sync tool has not delivered yet (reported as waiting)."
 )
 
@@ -569,10 +556,8 @@ def _prompt_conflict_choice(
     local_text = local_bytes.decode("utf-8", errors="replace").splitlines()
     remote_text = remote_data.decode("utf-8", errors="replace").splitlines()
 
-    # Inline pull-time prompts post-inversion only -- _apply_conflict only
-    # produces post-inversion sidecars. local_bytes IS the local side;
-    # remote_data IS the peer side; lcs_merge returns conflict_count = -1
-    # when either side is binary so we can suppress (m).
+    # local_bytes IS the local side; remote_data IS the peer side; lcs_merge
+    # returns conflict_count = -1 when either side is binary so we can suppress (m).
     if local_read_failed:
         merged_bytes, merge_conflicts = b"", -1
     else:
@@ -613,8 +598,7 @@ def _prompt_conflict_choice(
         if _verdict is not None:
             console.print(_verdict)
 
-        # Inline pull-time site is post_inversion only (see comment above):
-        # diff is local -> remote, so m = local-only, n = remote-only directly.
+        # Diff is local -> remote, so m = local-only, n = remote-only directly.
         m, n, k = count_divergent_lines(diff)
         if k:
             console.print(
@@ -641,7 +625,6 @@ def _prompt_conflict_choice(
             render_prompt(
                 safe_rel,
                 safe_rel,
-                "post_inversion",
                 merge_available=merge_available,
                 merge_conflicts=max(merge_conflicts, 0),
                 local_only_lines=prompt_m,
@@ -706,9 +689,8 @@ def _prompt_conflict_choice(
 #
 #   Pre-v0.9.2 did the opposite (canonical = remote, sidecar = local). The
 #   inversion makes the visible `.sync-conflict-*` file hold the surprising
-#   bytes, not the working bytes. Pre-inversion files migrated by Track 5E
-#   carry a `v0-` prefix in the metadata position so resolve's dual-mode
-#   dispatch can pick the right semantics per file.
+#   bytes, not the working bytes. Leftover `v0-` copies from before v0.9.2
+#   are left in place by mm (excluded from sync, skipped by cleanup and gc).
 #
 #   Publication -> _ApplyReporter before restore, cleanup, or output.
 #   OS/mm exceptions -> failed (or keep a recorded publication); other
@@ -1189,11 +1171,9 @@ def _existing_post_inversion_sidecars_from_peer(canonical: Path, device_short: s
     checked before ``is_file``/read. A stem-prefix glob is not ownership:
     ``notes.md`` must not select ``notes.sync-conflict-log.md``'s sidecar.
 
-    Skips ``v0-``-prefixed pre-inversion sidecars. Those hold LOCAL
-    bytes from a pre-v0.9.2 conflict and must NEVER be reaped by the
-    apply path -- they encode user data that may not exist anywhere
-    else (the local file was renamed out under the inverted semantics).
-    The user resolves them through ``mm resolve``'s migration path.
+    Skips leftover ``v0-``-prefixed pre-v0.9.2 conflict copies. Those stay in
+    place and ``mm conflicts`` / ``mm resolve`` name them on warning lines for
+    manual handling.
 
     Returns sidecars whose parsed device_short matches ``device_short``.
     Listing failures (permission, transient FS errors) return empty so
@@ -1329,8 +1309,8 @@ def _apply_conflict(
     # Canonical (local) is untouched \u2014 no rename + rollback dance needed
     # because we never overwrite local in the conflict path. The sidecar
     # filename carries a `v1` era marker AFTER the timestamp (v0.14.0+).
-    # The `v0-` prefix is reserved for pre-inversion files migrated by
-    # `_migrate_pre_inversion_conflict`, NOT new files produced post-inversion.
+    # The `v0-` prefix is reserved for leftover pre-v0.9.2 copies, never
+    # minted for new conflict copies.
     try:
         fsutil.atomic_write_bytes(conflict_path, plain_data, fsync=False)
     except (OSError, StorageError) as e:
@@ -2664,104 +2644,41 @@ class _PerSourceResult:
         )
 
 
-def _check_fleet_version_or_refuse(
+def _refuse_unreadable_devices(
     backend: LocalBackend,
     my_device_id: str,
     *,
     refusal_suffix: str = "",
     inventory: DeviceInventory | None = None,
 ) -> None:
-    """Refuse pull if any peer's last_seen_version is pre-v0.9.2 OR the
-    peer's device.json is corrupt/shape-invalid.
+    """Refuse pull if any key-named device record is unreadable or shape-invalid.
 
-    Track 5E (v0.9.2 BREAKING): the conflict-direction inversion ships
-    incompatibly. A pre-v0.9.2 peer pushing now would produce conflict
-    files under the OLD direction (canonical = remote, sidecar = local),
-    but we dispatch by filename prefix (`v0-` = pre-inversion, no prefix
-    = post-inversion) and a peer's just-produced (un-prefixed) old-
-    direction file would be silently mis-resolved as post-inversion.
+    An unreadable ``devices/<id>.json`` leaves that peer out of
+    ``inventory.valid``, so continuing would silently skip its manifest and
+    tombstones. Exits non-zero via ``core._error`` BEFORE any pull I/O.
 
-    Per-peer classification:
-      * safe — last_seen_version is parseable and >= INVERSION_MIN_VERSION.
-      * inactive — last_seen ALSO missing (registered, never pushed). ALLOW
-        because the peer has no conflict files for us to misinterpret.
-      * pre-v0.9.2 — last_seen present but last_seen_version missing OR
-        parses to a version < INVERSION_MIN_VERSION. REFUSE.
-      * dropped — device.json corrupt/shape-invalid. REFUSE by storage
-        key — we can't read its version, so we can't trust its conflict
-        files (codex-2 #3).
-
-    Refusal exits non-zero via `_error` BEFORE any pull I/O. Implementation
-    reads the silent device inventory (one read per pull, shared with
-    `_select_devices`; Track 87A). Only key-named entries count: a conflict
+    Reads the pull's single ``devices.inventory_devices`` result (shared with
+    ``_select_devices``; Track 87A). Only key-named entries count: a conflict
     copy or misnamed file is foreign, and a key-named entry that vanished
     mid-read is waiting, not corrupt. Neither refuses.
     """
     if inventory is None:
         inventory = inventory_devices(backend)
-    valid, dropped = inventory.valid, inventory.dropped
-    refusals: list[str] = []
-
-    for key, reason in dropped:
-        refusals.append(
-            f"  storage key {key} — corrupt device.json ({reason}); can't read last_seen_version"
-        )
-
-    try:
-        threshold = Version(INVERSION_MIN_VERSION)
-    except InvalidVersion:
-        # Defensive — INVERSION_MIN_VERSION is hardcoded.
+    if not inventory.dropped:
         return
 
-    for d in valid:
-        did = d.get("device_id")
-        if did == my_device_id:
-            continue
-        if not d.get("last_seen"):
-            # Inactive peer (registered, never pushed). No conflict files
-            # exist on storage from this peer — safe to ignore.
-            continue
-        version_str = d.get("last_seen_version")
-        # device_name, did, version_str are peer-controlled — sanitize for
-        # the refusal message that flows through Rich console.print.
-        safe_dname = safe_str(d.get("device_name", "?"))
-        safe_did = safe_str(did)
-        if not isinstance(version_str, str) or not version_str:
-            refusals.append(
-                f"  device {safe_dname} ({safe_did}) — "
-                f"last_seen_version missing (last push was on a pre-"
-                f"v{INVERSION_MIN_VERSION} mm)"
-            )
-            continue
-        try:
-            peer_version = Version(version_str)
-        except InvalidVersion:
-            refusals.append(
-                f"  device {safe_dname} ({safe_did}) — "
-                f"last_seen_version={safe_str(version_str)!r} is malformed"
-            )
-            continue
-        if peer_version < threshold:
-            refusals.append(
-                f"  device {safe_dname} ({safe_did}) — "
-                f"last_seen_version={safe_str(version_str)} < {INVERSION_MIN_VERSION}"
-            )
-
-    if refusals:
-        core._error(
-            f"Mixed-version fleet detected. v{INVERSION_MIN_VERSION} "
-            f"inverted the conflict-file direction (canonical = local, "
-            f"sidecar = remote); a pre-v{INVERSION_MIN_VERSION} peer "
-            f"pushing now would produce conflict files under the OLD "
-            f"semantics that this puller can't safely dispatch.\n\n"
-            f"Update the following peer(s) to v{INVERSION_MIN_VERSION} "
-            f"and have them push at least once before pulling here:\n"
-            + "\n".join(refusals)
-            + "\n\nRun `mm devices` for the version table. "
-            "Last-resort recovery: hand-edit device.json to add "
-            f'"last_seen_version": "{INVERSION_MIN_VERSION}"' + " — only after "
-            "verifying the peer is actually upgraded." + refusal_suffix
-        )
+    refusals = [
+        f"  {safety.safe_terminal_str(key)}: {safety.safe_terminal_str(reason)}"
+        for key, reason in inventory.dropped
+    ]
+    core._error(
+        "Unreadable device record(s) in storage; nothing was applied:\n"
+        + "\n".join(refusals)
+        + "\nRetire an unreadable peer with `mm devices retire <id>`, "
+        "or remove the corrupt file and run `mm push` on that machine so it re-registers."
+        + refusal_suffix,
+        fix="mm devices",
+    )
 
 
 def _select_devices(
@@ -4239,32 +4156,17 @@ def _pull_core(
         pending_inline_bumps: dict[Path, float] | None = {} if interactive_resolve_flag else None
         line_indexes: dict[Path, bytes] = {}
 
-        # Track 5E gate: refuse pull if any peer is pre-v0.9.2 OR has a
-        # corrupt device.json (we can't read its version). Runs BEFORE the
-        # pre-inversion migration sweep so we don't accidentally migrate
-        # files in a refusal scenario where the user is about to upgrade
-        # their peers and re-pull. Exits via _error → typer.Exit(1).
+        # Refuse pull before any pull I/O if any key-named device record is
+        # unreadable or shape-invalid (continuing would silently skip that
+        # peer's manifest and tombstones). Exits via _error -> typer.Exit(1).
         core._sync_progress_phase("Reading peer manifests")
         # One device inventory per pull (Track 87A): the gate, peer selection,
         # tombstone collection and the waiting notice all read this, so a
         # Syncthing replacement between two reads cannot make them disagree.
         inventory = inventory_devices(backend)
-        _check_fleet_version_or_refuse(
+        _refuse_unreadable_devices(
             backend, my_device_id, refusal_suffix=refusal_suffix, inventory=inventory
         )
-
-        # Pre-inversion conflict-file migration. Runs once per pull under the
-        # already-held mm lockfile — safe against autopull racing with another
-        # discovery walk. mm pull is about to potentially produce NEW (post-
-        # inversion) conflict files via `_apply_conflict`; without this sweep,
-        # the user's tree would end up with a mix of pre-inversion and post-
-        # inversion files indistinguishable except by mtime — and resolve's
-        # dual-mode dispatch needs the prefix, not the timestamp.
-        if not dry_run:
-            # resolveflow is a leaf and cannot pause the cli-layer spinner;
-            # pause around the sweep so its migration warnings print clean.
-            with core._pause_sync_progress():
-                resolveflow._find_conflict_files(config, migrate_pre_inversion=True)
 
         # Widened to carry path + type per source. Type is load-bearing for
         # the sync-log gate in _pull_one_source — keying on type (not name)

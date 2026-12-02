@@ -40,9 +40,10 @@ Lock-order invariants (load-bearing):
      preview skip this hook so inspection does not consume transitions.
 
 Visible-failure stance: this is NOT a data-at-risk signal. Check and automatic
-install failures degrade silently on sync commands (`_check_fleet_version_or_refuse`
-already backstops mixed-version drift) and are recorded in `upgrade-state.json`
-for `mm status`, `mm diag`, and `mm update`. The nudge uses prefix `mm: notice:`
+install failures degrade silently on sync commands (the storage-format gate
+already refuses newer or unknown storage formats; see SPEC "Constraints") and
+are recorded in `upgrade-state.json` for `mm status`, `mm diag`, and `mm update`.
+The nudge uses prefix `mm: notice:`
 (NOT `mm: warning:`) so the warning-class reader trust stays focused on
 data-at-risk signals only.
 """
@@ -640,8 +641,9 @@ def check_for_upgrade(
     Cache is the FIRST gate — no tag fetch unless cache is stale (older than
     `DEFAULT_THROTTLE`) AND last attempt is older than `DEFAULT_FAILURE_BACKOFF`.
     Check failures degrade silently (return cached state or "unknown") and record
-    their cause in `upgrade-state.json` because `_check_fleet_version_or_refuse`
-    backstops the data-at-risk case.
+    their cause in `upgrade-state.json` because the storage-format gate
+    backstops the data-at-risk case (an mm refuses newer or unknown storage
+    formats).
 
     Short-circuits (return state="skip"):
       - dev build (__version__ == "0.0.0+dev")

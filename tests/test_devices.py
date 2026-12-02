@@ -412,7 +412,7 @@ class TestDeviceCountsOnlyUnderItsOwnKey:
 
         assert inventory.foreign == [device_key("alias")]
         assert inventory.valid == inventory.dropped == []
-        pullflow._check_fleet_version_or_refuse(backend, "me", inventory=inventory)
+        pullflow._refuse_unreadable_devices(backend, "me", inventory=inventory)
 
     def test_matching_id_with_invalid_display_name_still_refuses(self, backend: LocalBackend):
         import typer
@@ -425,7 +425,7 @@ class TestDeviceCountsOnlyUnderItsOwnKey:
         assert inventory.foreign == inventory.valid == []
         assert inventory.dropped == [(device_key("peer"), "missing or invalid device_name")]
         with pytest.raises(typer.Exit):
-            pullflow._check_fleet_version_or_refuse(backend, "me", inventory=inventory)
+            pullflow._refuse_unreadable_devices(backend, "me", inventory=inventory)
 
     def test_key_named_unreadable_entry_still_refuses(self, backend: LocalBackend) -> None:
         backend.put("devices/good.json", _record("good"))
@@ -440,7 +440,7 @@ class TestDeviceCountsOnlyUnderItsOwnKey:
             "devices/shape.json",
         ]
 
-    def test_fleet_gate_ignores_a_stale_conflict_copy_but_not_a_stale_device(
+    def test_unreadable_gate_ignores_conflict_copy_and_old_version_but_refuses_corrupt_record(
         self, backend: LocalBackend
     ) -> None:
         import typer
@@ -448,14 +448,18 @@ class TestDeviceCountsOnlyUnderItsOwnKey:
         from mind_meld import pullflow
 
         backend.put("devices/me.json", _record("me"))
-        stale = _record("peer", last_seen="2026-01-01T00:00:00+00:00", last_seen_version="0.1.0")
-        backend.put(f"devices/peer.{STAMP}.json", stale)
+        # A conflict copy of an unreadable record is foreign and does not refuse.
+        backend.put(f"devices/peer.{STAMP}.json", b"not-json{")
+        # A valid key-named record with a pre-0.9.2 last_seen_version does not refuse.
+        old = _record("peer", last_seen="2026-01-01T00:00:00+00:00", last_seen_version="0.1.0")
+        backend.put("devices/peer.json", old)
 
-        pullflow._check_fleet_version_or_refuse(backend, "me")  # no refusal
+        pullflow._refuse_unreadable_devices(backend, "me")  # no refusal
 
-        backend.put("devices/peer.json", stale)
+        # A key-named unreadable record refuses.
+        backend.put("devices/peer.json", b"not-json{")
         with pytest.raises(typer.Exit):
-            pullflow._check_fleet_version_or_refuse(backend, "me")
+            pullflow._refuse_unreadable_devices(backend, "me")
 
 
 class TestVanishedDeviceEntry:

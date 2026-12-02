@@ -93,6 +93,22 @@ class TestIsExcluded:
     def test_excludes_mind_meld_log(self):
         assert _is_excluded("projects/-foo/.mind-meld-log.md")
 
+    def test_excludes_leftover_v0_conflict_copy(self):
+        assert _is_excluded(
+            "projects/-foo/memory/notes.sync-conflict-v0-20260420-120000-abcd1234.md"
+        )
+
+    def test_walk_claude_source_skips_leftover_v0_conflict_copy(self, tmp_path):
+        memory = tmp_path / "projects" / "-foo" / "memory"
+        memory.mkdir(parents=True)
+        (memory / "notes.md").write_text("canonical\n")
+        (memory / "notes.sync-conflict-v0-20260420-120000-abcd1234.md").write_text("leftover\n")
+        walked = walk_claude_source(tmp_path)
+        assert "projects/-foo/memory/notes.md" in walked
+        assert (
+            "projects/-foo/memory/notes.sync-conflict-v0-20260420-120000-abcd1234.md" not in walked
+        )
+
     def test_allows_normal_files(self):
         assert not _is_excluded("projects/-foo/memory/user_role.md")
 

@@ -109,7 +109,6 @@ from mind_meld.manifest import (
     _under_skip_prefix,
     build_manifest_v2,
     generate_tombstones,
-    is_pre_inversion_conflict_filename,
     is_tombstoned,
     mtime_from_manifest,
     parse_conflict_created_at,
@@ -4536,15 +4535,9 @@ def log_cmd(
 def conflicts() -> None:
     """List .sync-conflict-* files across all synced sources.
 
-    Per-row column meaning depends on the filename prefix:
-      * `v0-` (pre-inversion, pre-v0.9.2 conflict file) — sidecar holds
-        LOCAL bytes; canonical holds REMOTE.
-      * no prefix (post-inversion, v0.9.2+) — canonical holds LOCAL;
-        sidecar holds REMOTE.
-
-    Read-only: never mutates conflict file names. Migration to the `v0-`
-    prefix happens lock-protected in `mm pull` and `mm resolve` only —
-    `mm conflicts` is lockless and any rename here would race autopull.
+    Canonical files hold LOCAL bytes and conflict copies hold REMOTE bytes.
+    Leftover pre-v0.9.2 ``v0-`` copies are named on warning lines and left
+    for manual handling. Read-only: never mutates conflict file names.
     """
     config = core._get_config(read_only=True)
     hits = resolveflow._find_conflict_files(config)
@@ -4552,48 +4545,36 @@ def conflicts() -> None:
         core._print_outcome(outputstyle._outcome_line("conflicts", "no conflict files"))
         return
 
-    table = Table(title=f"Conflict files ({len(hits)})")
-    table.add_column("Source")
-    table.add_column("Mode")
-    table.add_column("local", no_wrap=False, overflow="fold")
-    table.add_column("remote", no_wrap=False, overflow="fold")
-    table.add_column("Conflict age")
-    table.add_column("Peer edit age")
-    now = datetime.now(timezone.utc)
-    pre_inversion_seen = False
-    for src_name, cpath, canonical in sorted(hits, key=lambda h: str(h[1])):
-        created = parse_conflict_created_at(cpath.name)
-        if created is None:
-            conflict_age = "?"
-        else:
-            conflict_age = format_age_delta((now - created).total_seconds())
-        try:
-            mtime = datetime.fromtimestamp(cpath.stat().st_mtime, tz=timezone.utc)
-            peer_age = format_age_delta((now - mtime).total_seconds())
-        except OSError:
-            peer_age = "?"
-        is_pre = is_pre_inversion_conflict_filename(cpath.name)
-        if is_pre:
-            pre_inversion_seen = True
-            mode = "[yellow]pre-v0.9.2[/yellow]"
-            # Pre-inversion: sidecar = local, canonical = remote.
-            local_display = safe_str(cpath)
-            remote_display = safe_str(canonical) if canonical else "[dim](gone)[/dim]"
-        else:
-            mode = "v0.9.2+"
-            # Post-inversion: canonical = local, sidecar = remote.
+    walkable, leftovers = resolveflow._split_leftover_copies(hits)
+    if walkable:
+        table = Table(title=f"Conflict files ({len(walkable)})")
+        table.add_column("Source")
+        table.add_column("local", no_wrap=False, overflow="fold")
+        table.add_column("remote", no_wrap=False, overflow="fold")
+        table.add_column("Conflict age")
+        table.add_column("Peer edit age")
+        now = datetime.now(timezone.utc)
+        for src_name, cpath, canonical in sorted(walkable, key=lambda h: str(h[1])):
+            created = parse_conflict_created_at(cpath.name)
+            if created is None:
+                conflict_age = "?"
+            else:
+                conflict_age = format_age_delta((now - created).total_seconds())
+            try:
+                mtime = datetime.fromtimestamp(cpath.stat().st_mtime, tz=timezone.utc)
+                peer_age = format_age_delta((now - mtime).total_seconds())
+            except OSError:
+                peer_age = "?"
             local_display = safe_str(canonical) if canonical else "[dim](gone)[/dim]"
             remote_display = safe_str(cpath)
-        table.add_row(src_name, mode, local_display, remote_display, conflict_age, peer_age)
-    console.print(table)
-    if pre_inversion_seen:
-        core._notice(
-            "pre-v0.9.2 conflict files are listed; mm resolve renames them to the "
-            "current naming before resolving."
+            table.add_row(src_name, local_display, remote_display, conflict_age, peer_age)
+        console.print(table)
+    for _src_name, cpath, canonical in sorted(leftovers, key=lambda h: str(h[1])):
+        core._warning(resolveflow._leftover_copy_warning(cpath, canonical))
+    if walkable:
+        console.print(
+            outputstyle._fix_line("mm resolve"), markup=False, highlight=False, soft_wrap=True
         )
-    console.print(
-        outputstyle._fix_line("mm resolve"), markup=False, highlight=False, soft_wrap=True
-    )
 
 
 # ── recover ───────────────────────────────────────────────────────────
@@ -4815,8 +4796,7 @@ def resolve(
     Acquires the mm lockfile so an autopull running in parallel can't
     race with our rename/unlink operations on the synced files.
 
-    `c` / `f` are rejected with exit 1. Any other unrecognized input,
-    including `b` / `both` (alias removed in 1.0.0), skips without a notice.
+    Unrecognized input skips without a notice.
     """
     config = core._get_config(read_only=False)
     backend = get_backend(config)
@@ -4828,10 +4808,7 @@ def resolve(
 
     failed = 0
     try:
-        # Lock-protected discovery: opt into pre-inversion migration so any
-        # legacy `.sync-conflict-<ts>-<dev>.<ext>` files get renamed to the
-        # `v0-` prefix before resolve dispatches on the prefix below.
-        hits = resolveflow._find_conflict_files(config, migrate_pre_inversion=True)
+        hits = resolveflow._find_conflict_files(config)
 
         if path is not None:
             target = Path(path).expanduser().resolve()

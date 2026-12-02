@@ -56,13 +56,9 @@ from mind_meld.storage.keys import is_content_hash
 # are NEVER false-positive-excluded. fnmatch char classes match exactly
 # one character, so the digit count is enforced precisely.
 #
-# Track 5E (v0.9.2 BREAKING) introduces an optional `v0-` prefix in the
-# metadata position to mark pre-inversion conflict files. Files without the
-# prefix were created by post-inversion code; files WITH the prefix were
-# either created by pre-inversion code AND migrated by `_find_conflict_files`,
-# or pre-inversion code that mm rewrote during migration. The dual-pattern
-# match keeps `mm gc --conflicts` and walker exclusion working uniformly
-# across both eras.
+# Leftover pre-v0.9.2 conflict copies carry a `v0-` prefix in the metadata
+# position. The dual-pattern match keeps them excluded from sync and
+# recognized as conflict copies so cleanup, gc, and listing leave them in place.
 #
 # Track 45A (v0.14.0): post-inversion files mint a `v1` era marker AFTER
 # the timestamp: <stem>.sync-conflict-<8d>-<6d>-v1-<dev8>[-<rand4>]<ext>.
@@ -154,8 +150,8 @@ def is_conflict_filename(name: str) -> bool:
     """Return True iff `name` is an mm/Syncthing-style conflict copy.
 
     Strict matcher: the suffix after `.sync-conflict-` must start with a
-    timestamp (or `v0-<timestamp>` for pre-inversion files migrated by
-    Track 5E). Used by the walker to keep conflict files local-only and by
+    timestamp (or `v0-<timestamp>` for leftover pre-v0.9.2 conflict copies).
+    Used by the walker to keep conflict files local-only and by
     `mm conflicts`/`mm gc --conflicts` to avoid false-positives on user
     files that happen to contain `.sync-conflict-` in their name.
     """
@@ -240,8 +236,8 @@ def parse_conflict_created_at(name: str) -> datetime | None:
 
     This is the sidecar's own birth time — distinct from ``st_mtime``,
     which ``_apply_conflict`` restores to the *peer file's* mtime. Age
-    consumers (migration gate, gc bar, ``mm conflicts`` Conflict-age
-    column) MUST use this, not ``st_mtime``.
+    consumers (gc bar, ``mm conflicts`` Conflict-age column) MUST use this,
+    not ``st_mtime``.
 
     Index math off ``rindex(CONFLICT_INFIX)`` (not ``find``), skips an
     optional ``v0-``, takes ``<8d>-<6d>``, parses as UTC. Returns ``None``
@@ -250,9 +246,9 @@ def parse_conflict_created_at(name: str) -> datetime | None:
     ``a.sync-conflict-20261345-999999-abcd1234.md`` reaches ``strptime``
     and must be caught here.
 
-    None-policy is per consumer, not uniform: migration refuses to
-    migrate, gc refuses to reap, display renders ``?``. Falling back to
-    ``st_mtime`` re-opens the clock-conflation bug.
+    None-policy is per consumer, not uniform: gc refuses to reap, display
+    renders ``?``. Falling back to ``st_mtime`` re-opens the clock-conflation
+    bug.
     """
     parts = _conflict_metadata_parts(name)
     if parts is None or len(parts) < 2:
@@ -278,13 +274,12 @@ def is_v1_conflict_filename(name: str) -> bool:
 
 
 def is_pre_inversion_conflict_filename(name: str) -> bool:
-    """Return True iff `name` is a `v0-`-prefixed conflict copy.
+    """Return True iff `name` is a leftover pre-v0.9.2 `v0-`-prefixed copy.
 
-    Used by `_resolve_interactive_loop`'s dual-mode dispatch: `v0-` files
-    were produced under pre-inversion semantics (canonical = remote, sidecar
-    = local), so `(l)ocal` means `rename sidecar -> canonical`. Files without
-    the prefix are post-inversion and `(l)ocal` means `unlink sidecar`
-    (canonical IS local already).
+    Marks a leftover pre-v0.9.2 conflict copy that mm never acts on (kept
+    excluded from sync, skipped by `_existing_post_inversion_sidecars_from_peer`
+    and `_gc_old_conflict_files`, and split out for warning lines by
+    `resolveflow._split_leftover_copies`).
     """
     if not name:
         return False

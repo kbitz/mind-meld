@@ -5,8 +5,7 @@ Extracted from ``cli.py`` in Track 16A.
 Two responsibilities that share the sidecar-filename vocabulary:
 
 * **discovery** — ``_find_conflict_files`` walks each source's synced dirs for
-  ``.sync-conflict-*`` sidecars, migrating pre-v0.9.2 files to the ``v0-``
-  prefix under the mm lock as it goes.
+  ``.sync-conflict-*`` sidecars.
 * **resolution** — ``_resolve_interactive_loop`` prompts per conflict and
   applies the chosen action.
 
@@ -19,11 +18,10 @@ The mtime and lstat-identity primitives it needs (``_stat_mtime_btime``,
 ``conflictmtime`` leaf precisely because ``pullflow``'s apply path calls them
 too; the Rich consoles come from the ``consoles`` leaf for the same reason.
 
-**Read ``docs/invariants/conflicts.md`` BEFORE editing.** The dual-mode dispatch
-by filename prefix (``v0-`` = pre-inversion semantics, no prefix =
-post-inversion) is load-bearing and silently loses user data if inverted, and
-the post-(l)ocal canonical mtime bump is what stops a resolve -> pull -> resolve
-loop across the fleet.
+**Read ``docs/invariants/conflicts.md`` BEFORE editing.** Canonical files hold
+local bytes, conflict copies hold peer bytes, leftover pre-v0.9.2 ``v0-``
+copies are warned on and left untouched, and the post-(l)ocal canonical mtime
+bump is what stops a resolve -> pull -> resolve loop across the fleet.
 """
 
 from __future__ import annotations
@@ -33,15 +31,14 @@ import hashlib
 import os
 import secrets
 import stat
-import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 import typer
 
 from mind_meld import config as _config_module
-from mind_meld import conflictmtime, core, fsutil, manifest, outputstyle, pullplan, sidecar
+from mind_meld import conflictmtime, core, fsutil, manifest, outputstyle, pullplan
 from mind_meld.config import get_sources, resolve_sources
 from mind_meld.conflictdiff import (
     count_divergent_lines,
@@ -60,22 +57,15 @@ from mind_meld.devices import lookup_device_by_short_id
 from mind_meld.errors import LEDGER_URL, StorageError
 from mind_meld.manifest import (
     CONFLICT_INFIX,
-    CONFLICT_V0_PREFIX,
     GROK_SYNCED_SUBDIRS,
     MUSE_SYNCED_SUBDIRS,
     SYNCED_SUBDIRS,
     is_conflict_filename,
     is_pre_inversion_conflict_filename,
-    is_v1_conflict_filename,
-    parse_conflict_created_at,
     parse_conflict_device_short,
 )
 from mind_meld.merge import lcs_merge
 from mind_meld.safety import safe_str, safe_terminal_str
-
-# v0.9.2 inversion ship date (CHANGELOG). Unprefixed sidecars whose
-# filename timestamp is on or after this are post-inversion mints.
-_INVERSION_SHIPPED_AT = datetime(2026, 4, 25, tzinfo=timezone.utc)
 
 
 def _synced_scan_dirs(src_cfg: dict, base_path: Path) -> list[Path]:
@@ -138,134 +128,6 @@ def _synced_scan_dirs(src_cfg: dict, base_path: Path) -> list[Path]:
     return dirs
 
 
-def _inversion_marker_path() -> Path:
-    """Canonical path for the one-shot inversion-install timestamp file."""
-    return sidecar.SIDECAR_DIR / "inversion-installed-at"
-
-
-def _ensure_inversion_marker() -> float | None:
-    """Get-or-create the inversion-install timestamp (epoch seconds).
-
-    Returns the timestamp as a float, or None on any read/parse/write
-    failure (fail-safe: the caller treats None as "skip migration").
-
-    Critical safety property: distinguishes pre-inversion conflict files
-    from post-inversion ones. The gate (in `_migrate_pre_inversion_conflict`)
-    reads the filename era marker / filename timestamp, NOT ``st_mtime``.
-    ``_apply_conflict`` restores the sidecar's mtime to the *peer file's*
-    clock, so a fresh sidecar is essentially always in the past; using
-    that clock as "sidecar age" mis-tags post-inversion files as `v0-`
-    and resolve's `(l)ocal` then overwrites local with peer bytes.
-
-    First-call semantics: writes the marker at "now". Combined with the
-    filename-clock gate: this sweep runs at the TOP of the pull, before
-    any `_apply_conflict`, so every sidecar this device mints has a
-    filename timestamp ``>= marker_ts`` by construction. The `v1` era
-    token is belt-and-braces for a deleted or restored marker file.
-
-    Best-effort: directory creation and file write may fail (perms,
-    disk full). Failure returns None — the caller MUST treat None as
-    "do not migrate" rather than "migrate everything", so a broken
-    marker degrades to safe-default-no-migration instead of mass
-    re-tagging.
-    """
-    path = _inversion_marker_path()
-    try:
-        if path.exists():
-            return float(path.read_text().strip())
-        fsutil.refuse_real_state_write_under_pytest(path)
-        sidecar.SIDECAR_DIR.mkdir(parents=True, exist_ok=True)
-        marker_ts = time.time()
-        # Atomic write so a crash mid-create doesn't leave a partial
-        # number that fails to float-parse on the next read.
-        fsutil.atomic_write_bytes(
-            path,
-            f"{marker_ts}\n".encode(),
-            fsync=True,
-            mode=0o600,
-        )
-        return marker_ts
-    except (OSError, ValueError, StorageError):
-        return None
-
-
-def _migrate_pre_inversion_conflict(path: Path) -> Path:
-    """Rename a pre-inversion conflict file to carry the `v0-` prefix.
-
-    Idempotent: a path already prefixed with `v0-` returns unchanged.
-    `v1` era files (minted by v0.14.0+) are definitively post-inversion
-    and return immediately. Anything else is gated on
-    ``parse_conflict_created_at`` against the inversion-install marker:
-    unparseable → refuse to migrate (mirrors ``marker_ts is None``).
-    Do NOT fall back to ``st_mtime`` — that IS the clock-conflation bug
-    (sidecar mtime is the peer's clock, restored by `_apply_conflict`).
-
-    Uses ``rindex`` (not ``find``) so a double-infix name — mm mints
-    this itself when a documented non-conflict canonical like
-    ``notes.sync-conflict-log.md`` conflicts — inserts ``v0-`` before
-    the LAST infix. ``find`` accretes ``v0-`` forever, one rename per
-    pull, because the prefix lands before the inner segment and
-    ``is_pre_inversion_conflict_filename`` never latches.
-
-    MUST only be called from a lock-protected context (mm pull, mm
-    resolve). `mm conflicts` is intentionally read-only and lockless;
-    renaming there would race with autopull's own discovery walk
-    (codex-2 #5).
-    """
-    name = path.name
-    if is_pre_inversion_conflict_filename(name):
-        return path
-    if not is_conflict_filename(name):
-        return path
-    # v1 era token is definitive post-inversion, independent of the
-    # marker file (which can be deleted or restored).
-    if is_v1_conflict_filename(name):
-        return path
-
-    marker_ts = _ensure_inversion_marker()
-    if marker_ts is None:
-        # Fail-safe: marker unreadable / unwriteable. Refuse to migrate
-        # rather than risk mis-tagging.
-        return path
-    created = parse_conflict_created_at(name)
-    if created is None:
-        # Unparseable filename. Refuse — falling back to st_mtime is
-        # the clock-conflation bug this helper exists to close.
-        return path
-    # v0.9.2 (2026-04-25) inverted conflict direction. Unprefixed
-    # sidecars minted on or after that date are post-inversion even
-    # if a deleted marker is recreated as "now". Without this floor,
-    # restoring ~/.claude onto a fresh mm init v0-tags the whole
-    # 0.9.2–0.13 fleet and resolve `(l)ocal` overwrites local with peer.
-    if created >= _INVERSION_SHIPPED_AT:
-        return path
-    if created.timestamp() >= marker_ts:
-        # Filename birth is at-or-after this install's first
-        # post-inversion pull. Leave unprefixed.
-        return path
-
-    try:
-        idx = name.rindex(CONFLICT_INFIX)
-    except ValueError:
-        return path  # defensive — is_conflict_filename guarantees presence
-    before = name[: idx + len(CONFLICT_INFIX)]
-    after = name[idx + len(CONFLICT_INFIX) :]
-    new_name = f"{before}{CONFLICT_V0_PREFIX}{after}"
-    new_path = path.with_name(new_name)
-    if new_path.exists():
-        return path  # collision — leave both copies in place for resolve
-    try:
-        path.rename(new_path)
-    except OSError as e:
-        # Both path and exception reach the terminal through core._warning ->
-        # safe_terminal_str: the sidecar filename derives from a peer-supplied
-        # manifest rel_path stem, and manifest._validate_rel_path rejects only
-        # NUL / absolute / ".." / drive-letter — ESC passes through.
-        core._warning(f"failed to migrate pre-inversion conflict file {path} \u2014 {e}")
-        return path
-    return new_path
-
-
 def _conflict_sources(config: dict) -> list[dict]:
     """Resolve the enabled sources against their local conflict destinations."""
     sources = list(get_sources(config))
@@ -281,8 +143,6 @@ def _conflict_sources(config: dict) -> list[dict]:
 
 def _find_conflict_files(
     config: dict,
-    *,
-    migrate_pre_inversion: bool = False,
 ) -> list[tuple[str, Path, Path | None]]:
     """Walk all sync sources looking for .sync-conflict-* files.
 
@@ -300,18 +160,11 @@ def _find_conflict_files(
          to `mm conflicts` / `mm resolve` / `mm gc --conflicts` (the
          2026-04-24 first-pull bug — listed 5 of 6 conflicts).
 
-    `migrate_pre_inversion` (default False): if True, rename any
-    pre-inversion conflict files to carry the `v0-` prefix before
-    returning. Lock-protected callers ONLY (mm pull, mm resolve).
-    Pass False from `mm conflicts` (read-only; lockless — would race
-    autopull) and from `_gc_old_conflict_files` (filename-clock reaping
-    doesn't need the prefix discrimination, codex-2 #5).
-
     Surface asymmetry (load-bearing, currently surprising): this walk
-    does NOT consult `exclude_patterns`. Discovery, gc, resolve, and the
-    pull-top migration sweep all reach trees that sync does not. A
-    sidecar stranded in an excluded tree can never converge — `(l)`/`(r)`
-    operate on a file that will never sync again.
+    does NOT consult `exclude_patterns`. Discovery, gc, and resolve
+    all reach trees that sync does not. A sidecar stranded in an
+    excluded tree can never converge — `(l)`/`(r)` operate on a file
+    that will never sync again.
 
     Dedup: scan strategies (1) and (2) overlap when an `include_files`
     entry sits inside an `include_dirs` directory (e.g. user customizes
@@ -333,11 +186,6 @@ def _find_conflict_files(
     # attribution when two configured sources legitimately reference
     # overlapping subtrees.
     seen: set[tuple[str, int, int] | tuple[str, str]] = set()
-
-    def _maybe_migrate(p: Path) -> Path:
-        if migrate_pre_inversion:
-            return _migrate_pre_inversion_conflict(p)
-        return p
 
     def _identity_key(src_name: str, conflict_path: Path) -> tuple[str, int, int] | tuple[str, str]:
         try:
@@ -392,7 +240,6 @@ def _find_conflict_files(
                         manifest.GROK_MEMORY_ROOT + "/"
                     ) and not manifest.grok_memory_path_allowed(rel_canonical):
                         continue
-                conflict_path = _maybe_migrate(conflict_path)
                 canonical = manifest._canonical_for_conflict(conflict_path)
                 _try_add(
                     src_cfg["name"],
@@ -434,7 +281,6 @@ def _find_conflict_files(
                         continue
                     if not is_regular:
                         continue
-                    conflict_path = _maybe_migrate(conflict_path)
                     _try_add(
                         src_cfg["name"],
                         conflict_path,
@@ -443,19 +289,45 @@ def _find_conflict_files(
     return hits
 
 
+def _split_leftover_copies(
+    hits: list[tuple[str, Path, Path | None]],
+) -> tuple[list[tuple[str, Path, Path | None]], list[tuple[str, Path, Path | None]]]:
+    """Partition conflict hits into (walkable, pre-v0.9.2 v0- leftovers)."""
+    walkable: list[tuple[str, Path, Path | None]] = []
+    leftovers: list[tuple[str, Path, Path | None]] = []
+    for hit in hits:
+        if is_pre_inversion_conflict_filename(hit[1].name):
+            leftovers.append(hit)
+        else:
+            walkable.append(hit)
+    return walkable, leftovers
+
+
+def _leftover_copy_warning(cpath: Path, canonical: Path | None) -> str:
+    """Return one-line warning copy for a leftover pre-v0.9.2 ``v0-`` conflict copy."""
+    copy_str = safe_terminal_str(cpath)
+    if canonical is not None:
+        orig_str = safe_terminal_str(canonical)
+        return (
+            f"{copy_str} is a conflict copy from before v0.9.2 holding this machine's "
+            f"older edits (left in place); compare it with {orig_str} by hand, "
+            "keep what you need, then delete it."
+        )
+    return (
+        f"{copy_str} is a conflict copy from before v0.9.2 holding this machine's "
+        "older edits (original missing; left in place); keep what you need by hand, "
+        "then delete it."
+    )
+
+
 def _promote_target_path(
     canonical: Path,
-    is_pre_inversion: bool,
     peer_short: str | None,
     now: datetime | None = None,
 ) -> Path:
     """Compute the collision-free target filename for promoting a conflict sidecar.
 
-    Per-mode naming -- the sidecar's bytes mean different things by inversion era:
-      * post-inversion sidecar HOLDS the peer's bytes -> ``<stem>.from-<peer>-<ts>.<ext>``
-      * pre-inversion (``v0-``) sidecar HOLDS the user's own LOCAL bytes ->
-        ``<stem>.local-<ts>.<ext>`` (naming it ``from-<peer>`` would lie about
-        provenance).
+    The sidecar holds the peer's bytes -> ``<stem>.from-<peer>-<ts>.<ext>``.
 
     ``<ts>`` is not collision-proof at same-second granularity; if the computed
     path already exists, append a 4-hex random suffix (same pattern as
@@ -466,10 +338,7 @@ def _promote_target_path(
     ts = now.strftime("%Y%m%d-%H%M%S")
     stem = canonical.stem
     suffix = canonical.suffix
-    if is_pre_inversion:
-        base_name = f"{stem}.local-{ts}"
-    else:
-        base_name = f"{stem}.from-{peer_short or 'unknown'}-{ts}"
+    base_name = f"{stem}.from-{peer_short or 'unknown'}-{ts}"
     target = canonical.with_name(f"{base_name}{suffix}")
     if target.exists():
         target = canonical.with_name(f"{base_name}-{secrets.token_hex(2)}{suffix}")
@@ -700,6 +569,11 @@ def _resolve_interactive_loop(
 
     devices = devices or []
     sources_by_name = sources_by_name or {}
+    walkable, leftovers = _split_leftover_copies(hits)
+    for _src_name, cpath, canonical in leftovers:
+        core._warning(_leftover_copy_warning(cpath, canonical))
+    if not walkable:
+        return 0, 0
     ledger, ledger_error = (
         core.load_ledger([d["device_id"] for d in devices if d.get("device_id")])
         if sources_by_name
@@ -707,27 +581,16 @@ def _resolve_interactive_loop(
     )
     resolved = 0
     failed = 0
-    for src_name, cpath, canonical in hits:
+    for src_name, cpath, canonical in walkable:
         console.print(
             f"\n[bold yellow]Conflict in {safe_str(src_name)}:[/bold yellow] {safe_str(cpath)}"
         )
 
         if canonical is None:
-            # Dual-mode preface by filename prefix. Pre-inversion (`v0-`)
-            # files were produced when sidecar = local bytes; post-inversion
-            # files have sidecar = remote bytes. The promote/delete ops are
-            # the same; only the preface wording flips.
-            if is_pre_inversion_conflict_filename(cpath.name):
-                console.print(
-                    "  [dim]No canonical file exists. This pre-v0.9.2 "
-                    "conflict file holds your LOCAL edits from before "
-                    "the conflict was created.[/dim]"
-                )
-            else:
-                console.print(
-                    "  [dim]No canonical file exists. This conflict file "
-                    "holds REMOTE bytes from another machine.[/dim]"
-                )
+            console.print(
+                "  [dim]No canonical file exists. This conflict file "
+                "holds REMOTE bytes from another machine.[/dim]"
+            )
             console.print(
                 "  [dim]Promote it to make it the canonical file, "
                 "delete it to discard, or skip to leave it for later.[/dim]"
@@ -836,19 +699,6 @@ def _resolve_interactive_loop(
             failed += 1
             continue
 
-        # Dual-mode dispatch by filename prefix. `v0-` = pre-inversion
-        # (sidecar HOLDS local bytes; canonical holds remote). No prefix =
-        # post-inversion (canonical IS local; sidecar holds remote bytes).
-        # Picking by prefix (not timestamp) is sound: post-inversion files
-        # are produced by code that NEVER stamps the v0- prefix, and
-        # pre-inversion files are migrated to the prefix at discovery time
-        # by `_migrate_pre_inversion_conflict`. Mixed prefixes in one walk
-        # are expected during migration.
-        is_pre_inversion = is_pre_inversion_conflict_filename(cpath.name)
-        mode: Literal["pre_inversion", "post_inversion"] = (
-            "pre_inversion" if is_pre_inversion else "post_inversion"
-        )
-
         try:
             canonical_before = canonical.lstat()
             cpath_before = cpath.lstat()
@@ -865,18 +715,13 @@ def _resolve_interactive_loop(
         cpath_text = cpath_bytes.decode("utf-8", errors="replace").splitlines()
 
         # Try LCS-as-synthetic-base 3-way merge so the (m)erge prompt option
-        # can offer a clean union of additive edits. lcs_merge respects the
-        # inversion-mode argument order so the embedded `<<<<<<< local` /
-        # `>>>>>>> remote` markers stay accurate even on v0- files. Binary
-        # input (NUL byte) returns conflict_count = -1 -- suppress (m).
-        if is_pre_inversion:
-            merged_bytes, merge_conflicts = lcs_merge(cpath_bytes, canonical_bytes)
-        else:
-            merged_bytes, merge_conflicts = lcs_merge(canonical_bytes, cpath_bytes)
+        # can offer a clean union of additive edits. Canonical holds local
+        # bytes and cpath holds remote bytes. Binary input (NUL byte) returns
+        # conflict_count = -1 -- suppress (m).
+        merged_bytes, merge_conflicts = lcs_merge(canonical_bytes, cpath_bytes)
         # A single-line side gives lcs_merge nothing to align on, so (m) could
         # only ever emit one marker region wrapping both versions whole.
-        # Suppress it through the same gate as binary content. Order-independent
-        # predicate, so the inversion-mode argument swap above doesn't matter.
+        # Suppress it through the same gate as binary content.
         merge_available = merge_conflicts >= 0 and merge_has_line_structure(
             canonical_text, cpath_text
         )
@@ -895,21 +740,9 @@ def _resolve_interactive_loop(
             elif count > 1:
                 ambiguous_count = count
 
-        # Diff label semantics:
-        #   pre_inversion: canonical = remote, cpath = local.
-        #   post_inversion: canonical = local, cpath = remote.
-        if is_pre_inversion:
-            from_text, to_text = canonical_text, cpath_text
-            from_label = f"remote ({safe_str(canonical.name)})"
-            to_label = f"local  ({safe_str(cpath.name)})"
-            local_path_for_banner = cpath
-            remote_path_for_banner = canonical
-        else:
-            from_text, to_text = canonical_text, cpath_text
-            from_label = f"local  ({safe_str(canonical.name)})"
-            to_label = f"remote ({safe_str(cpath.name)})"
-            local_path_for_banner = canonical
-            remote_path_for_banner = cpath
+        # Canonical holds local bytes; conflict copy holds remote bytes.
+        from_label = f"local  ({safe_str(canonical.name)})"
+        to_label = f"remote ({safe_str(cpath.name)})"
 
         # Color banners ABOVE the diff so the user can scan-identify which
         # side is which without parsing diff prefixes. Both peer-controlled
@@ -920,19 +753,17 @@ def _resolve_interactive_loop(
         # Timestamp display. Both files are on disk here, so stat both. The
         # local side shows genuine created+modified; the remote sidecar shows
         # modified (the peer's restored source mtime) + "pulled" (the local
-        # iCloud-drop birthtime -- NOT the peer's real creation, so it is
-        # never labeled "created"). local_*/remote_* track the LOCAL vs REMOTE
-        # sides consistently regardless of inversion mode, so the verdict and
-        # the (n)ewer shortcut stay correct for v0- files too.
-        local_mtime_ts, local_btime_ts = _stat_mtime_btime(local_path_for_banner)
-        remote_mtime_ts, remote_btime_ts = _stat_mtime_btime(remote_path_for_banner)
+        # copy's birthtime -- NOT the peer's real creation, so it is never
+        # labeled "created").
+        local_mtime_ts, local_btime_ts = _stat_mtime_btime(canonical)
+        remote_mtime_ts, remote_btime_ts = _stat_mtime_btime(cpath)
 
-        console.print(render_banner("local", local_path_for_banner.name, None))
+        console.print(render_banner("local", canonical.name, None))
         console.print(render_time_line([("modified", local_mtime_ts), ("created", local_btime_ts)]))
         console.print(
             render_banner(
                 "remote",
-                remote_path_for_banner.name,
+                cpath.name,
                 peer_name,
                 ambiguous_count=ambiguous_count,
             )
@@ -946,8 +777,8 @@ def _resolve_interactive_loop(
 
         diff = list(
             difflib.unified_diff(
-                from_text,
-                to_text,
+                canonical_text,
+                cpath_text,
                 fromfile=from_label,
                 tofile=to_label,
                 lineterm="",
@@ -956,19 +787,11 @@ def _resolve_interactive_loop(
         )
 
         # Three-number divergence summary BEFORE the diff so the user
-        # gets a glance at scale. count_divergent_lines returns counts
-        # keyed to the diff's from/to sides, which differ across modes:
-        # in pre-inversion the diff is remote->local, so m = remote-only
-        # and n = local-only. Map to semantic local/remote counts before
-        # rendering so the summary copy stays honest in both modes AND
-        # the prompt's (drops N ...) annotations are mode-correct.
+        # gets a glance at scale. Diff is local -> remote, so m = local-only
+        # and n = remote-only directly.
         # Replacements count as one of each (a 1-line change is "1 of
         # yours + 1 from peer", K=2) -- the wording is honest about that.
-        m, n, k = count_divergent_lines(diff)
-        if is_pre_inversion:
-            local_only, remote_only = n, m
-        else:
-            local_only, remote_only = m, n
+        local_only, remote_only, k = count_divergent_lines(diff)
         if k:
             console.print(
                 f"  [dim]{local_only} unique line"
@@ -989,18 +812,16 @@ def _resolve_interactive_loop(
         # is offered when the LCS attempt succeeded (binary content sets
         # merge_available=False). (s)kip remains the default key even for a
         # clean merge, so the user must explicitly choose (m)erge.
-        # Pass semantic local/remote line counts so render_prompt can
-        # annotate (l)ocal / (r)emote with the consequential drop count.
-        # Suppress the counts on empty-diff (binary) so the annotation
-        # doesn't claim "drops 0 lines" when we couldn't actually compare.
+        # Pass local/remote line counts so render_prompt can annotate (l)ocal /
+        # (r)emote with the consequential drop count. Suppress the counts on
+        # empty-diff (binary) so the annotation doesn't claim "drops 0 lines"
+        # when we couldn't actually compare.
         prompt_local_only: int | None = local_only if diff else None
         prompt_remote_only: int | None = remote_only if diff else None
         # (n)ewer is offered when BOTH mtimes are readable (incl. a tie --
         # pressing it on a tie re-prompts, see the input loop below). It maps
-        # to the existing (l)/(r) dispatch, so the per-mode keep-local /
-        # keep-remote semantics (and the mtime bump) come for free. nside is
-        # in LOCAL/REMOTE terms (we stat'd the banner paths), correct for
-        # both inversion modes.
+        # to the existing (l)/(r) dispatch, so keep-local / keep-remote
+        # semantics and the mtime bump come for free.
         nside = newer_side(local_mtime_ts, remote_mtime_ts)
         newer_available = nside != "unknown"
         if nside in ("local", "remote"):
@@ -1012,7 +833,6 @@ def _resolve_interactive_loop(
             render_prompt(
                 safe_str(canonical.name),
                 safe_str(cpath.name),
-                mode,
                 merge_available=merge_available,
                 merge_conflicts=max(merge_conflicts, 0),
                 promote_available=True,
@@ -1038,22 +858,10 @@ def _resolve_interactive_loop(
             choice = (
                 typer.prompt("  Choice", default=prompt_default, show_default=False).strip().lower()
             )
-            # Backward-compat (v0.9.0 BREAKING): old letters `c` / `f` are still
-            # rejected loudly. They encoded directional ambiguity post-inversion
-            # (real silent-data-loss risk -- "kept canonical" meant local OR
-            # remote depending on inversion era). Exact-match (not startswith):
-            # otherwise "cancel" / "continue" would trip the rejection.
-            if choice in ("c", "f"):
-                core._print_error(
-                    "input letters 'c' and 'f' are no longer accepted. "
-                    "Use (l)ocal to keep your local edits or (r)emote to keep "
-                    "the other machine's bytes. (Old labels removed in v0.9.0.)"
-                )
-                raise typer.Exit(1)
 
             # (n)ewer: keep the more recently modified side. Remaps to the
-            # existing (l)/(r) letters so the per-mode apply + mtime bump are
-            # reused verbatim. Never guesses -- on a tie or when a mtime was
+            # existing (l)/(r) letters so the apply + mtime bump are reused
+            # verbatim. Never guesses -- on a tie or when a mtime was
             # unreadable (option suppressed) it re-prompts with a note rather
             # than advancing the conflict.
             if choice in ("n", "newer"):
@@ -1094,78 +902,39 @@ def _resolve_interactive_loop(
         outcome: str | None = None
         promoted_target: Path | None = None
         if choice in ("l", "local"):
-            # Capture peer's mtime BEFORE the rename/unlink so we can bump
-            # canonical past it afterward -- see _bump_canonical_mtime_post_resolve
-            # for the load-bearing fleet-propagation rationale.
-            # Pre-inversion: canonical holds peer's bytes with peer's mtime.
-            # Post-inversion: sidecar holds peer's bytes with peer's restored mtime.
+            # Capture peer's mtime BEFORE the unlink so we can bump canonical
+            # past it afterward -- see _bump_canonical_mtime_post_resolve for
+            # the load-bearing fleet-propagation rationale.
             try:
-                peer_mtime = (canonical if is_pre_inversion else cpath).stat().st_mtime
+                peer_mtime = cpath.stat().st_mtime
             except OSError:
                 peer_mtime = 0.0
-            if is_pre_inversion:
-                # Pre-inversion: sidecar HOLDS local bytes — promote.
-                try:
-                    cpath.rename(canonical)
-                except OSError as e:
-                    core._print_error(
-                        f"rename failed: {safe_terminal_str(cpath.name)} \u2014 "
-                        f"{safe_terminal_str(e)}"
-                    )
-                    failed += 1
-                else:
-                    if src_name != manifest.CODEX_MEMORY_SOURCE_NAME:
-                        _bump_canonical_mtime_post_resolve(canonical, peer_mtime)
-                    resolved += 1
-                    outcome = (
-                        f"kept local; promoted {safe_terminal_str(cpath.name)} -> "
-                        f"{safe_terminal_str(canonical.name)}"
-                    )
+            try:
+                cpath.unlink()
+            except OSError as e:
+                core._print_error(
+                    f"delete failed: {safe_terminal_str(cpath.name)} \u2014 {safe_terminal_str(e)}"
+                )
+                failed += 1
             else:
-                # Post-inversion: canonical IS local — drop the remote sidecar.
-                try:
-                    cpath.unlink()
-                except OSError as e:
-                    core._print_error(
-                        f"delete failed: {safe_terminal_str(cpath.name)} \u2014 "
-                        f"{safe_terminal_str(e)}"
-                    )
-                    failed += 1
-                else:
-                    if src_name != manifest.CODEX_MEMORY_SOURCE_NAME:
-                        _bump_canonical_mtime_post_resolve(canonical, peer_mtime)
-                    resolved += 1
-                    outcome = f"kept local; discarded remote {safe_terminal_str(cpath.name)}"
+                if src_name != manifest.CODEX_MEMORY_SOURCE_NAME:
+                    _bump_canonical_mtime_post_resolve(canonical, peer_mtime)
+                resolved += 1
+                outcome = f"kept local; discarded remote {safe_terminal_str(cpath.name)}"
         elif choice in ("r", "remote"):
-            if is_pre_inversion:
-                # Pre-inversion: canonical IS remote — drop the local sidecar.
-                try:
-                    cpath.unlink()
-                except OSError as e:
-                    core._print_error(
-                        f"delete failed: {safe_terminal_str(cpath.name)} \u2014 "
-                        f"{safe_terminal_str(e)}"
-                    )
-                    failed += 1
-                else:
-                    resolved += 1
-                    outcome = f"kept remote; discarded local {safe_terminal_str(cpath.name)}"
+            try:
+                cpath.rename(canonical)
+            except OSError as e:
+                core._print_error(
+                    f"rename failed: {safe_terminal_str(cpath.name)} \u2014 {safe_terminal_str(e)}"
+                )
+                failed += 1
             else:
-                # Post-inversion: sidecar HOLDS remote bytes — promote over local.
-                try:
-                    cpath.rename(canonical)
-                except OSError as e:
-                    core._print_error(
-                        f"rename failed: {safe_terminal_str(cpath.name)} \u2014 "
-                        f"{safe_terminal_str(e)}"
-                    )
-                    failed += 1
-                else:
-                    resolved += 1
-                    outcome = (
-                        f"kept remote; promoted {safe_terminal_str(cpath.name)} -> "
-                        f"{safe_terminal_str(canonical.name)}"
-                    )
+                resolved += 1
+                outcome = (
+                    f"kept remote; promoted {safe_terminal_str(cpath.name)} -> "
+                    f"{safe_terminal_str(canonical.name)}"
+                )
         elif choice in ("m", "merge"):
             # (m)erge accept: write merged_bytes to canonical, drop sidecar.
             # Refuse silently when merge_available is False -- (m) was not
@@ -1206,29 +975,19 @@ def _resolve_interactive_loop(
                     f"resolve in editor)"
                 )
         elif choice in ("p", "promote"):
-            # Keep BOTH: rename the sidecar to its own first-class filename.
-            # Per-mode naming -- post-inversion sidecar holds the peer's
-            # bytes (from-<peer>-<ts>); pre-inversion v0- sidecar holds the
-            # user's own local bytes (local-<ts>). `short` and
-            # `is_pre_inversion` are already computed above for this hit.
-            #
-            # Post-inversion only: capture peer's mtime BEFORE the rename so
-            # we can bump canonical past it afterward. Without the bump, the
-            # local half of "keep both" fails to propagate -- canonical's
-            # mtime stays at its old value, the peer's manifest mtime is
-            # newer, and the origin peer's next pull mtime-gates this
-            # device's local bytes out. Same fleet-propagation rationale as
-            # (l)ocal -- promote means keep-both ACROSS the fleet, not just
-            # locally. Pre-inversion: canonical holds peer's bytes
-            # intentionally (the sidecar HAD local bytes); no bump needed.
-            if is_pre_inversion:
+            # Keep BOTH: rename the sidecar to its own first-class filename
+            # (from-<peer>-<ts>). Capture peer's mtime BEFORE the rename so we
+            # can bump canonical past it afterward. Without the bump, the local
+            # half of "keep both" fails to propagate -- canonical's mtime stays
+            # at its old value, the peer's manifest mtime is newer, and the
+            # origin peer's next pull mtime-gates this device's local bytes out.
+            # Same fleet-propagation rationale as (l)ocal -- promote means
+            # keep-both ACROSS the fleet, not just locally.
+            try:
+                peer_mtime = cpath.stat().st_mtime
+            except OSError:
                 peer_mtime = 0.0
-            else:
-                try:
-                    peer_mtime = cpath.stat().st_mtime
-                except OSError:
-                    peer_mtime = 0.0
-            target = _promote_target_path(canonical, is_pre_inversion, short)
+            target = _promote_target_path(canonical, short)
             try:
                 target = _promote_conflict_file(cpath, target)
             except OSError as e:
@@ -1237,11 +996,7 @@ def _resolve_interactive_loop(
                 )
                 failed += 1
             else:
-                if (
-                    not is_pre_inversion
-                    and peer_mtime > 0.0
-                    and src_name != manifest.CODEX_MEMORY_SOURCE_NAME
-                ):
+                if peer_mtime > 0.0 and src_name != manifest.CODEX_MEMORY_SOURCE_NAME:
                     _bump_canonical_mtime_post_resolve(canonical, peer_mtime)
                 resolved += 1
                 outcome = (
@@ -1264,8 +1019,8 @@ def _resolve_interactive_loop(
                 src_name,
                 sources_by_name.get(src_name),
                 canonical,
-                canonical_bytes if is_pre_inversion else cpath_bytes,
-                cpath_bytes if is_pre_inversion else canonical_bytes,
+                cpath_bytes,
+                canonical_bytes,
                 choice,
             )
         if outcome is not None:
@@ -1273,7 +1028,7 @@ def _resolve_interactive_loop(
         if promoted_target is not None:
             # Warn if the promoted file landed outside the source's sync
             # surface (an include_files source matches only exact configured
-            # names -- a from-/local- name will never be one of them).
+            # names -- a from- name will never be one of them).
             src_cfg = sources_by_name.get(src_name)
             if src_name == manifest.CODEX_MEMORY_SOURCE_NAME:
                 core._notice(
@@ -1287,24 +1042,23 @@ def _resolve_interactive_loop(
 
     if failed:
         core._print_error(
-            f"Resolved {resolved} of {len(hits)}; {failed} failed.",
+            f"Resolved {resolved} of {len(walkable)}; {failed} failed.",
             fix="mm resolve",
         )
     else:
         core._print_outcome(
-            outputstyle._outcome_line("resolve", f"resolved {resolved} of {len(hits)}")
+            outputstyle._outcome_line("resolve", f"resolved {resolved} of {len(walkable)}")
         )
     return resolved, failed
 
 
 __all__ = [
-    "_ensure_inversion_marker",
     "_find_conflict_files",
-    "_inversion_marker_path",
-    "_migrate_pre_inversion_conflict",
+    "_leftover_copy_warning",
     "_promote_conflict_file",
     "_promote_target_path",
     "_promote_target_will_sync",
     "_resolve_interactive_loop",
+    "_split_leftover_copies",
     "_synced_scan_dirs",
 ]

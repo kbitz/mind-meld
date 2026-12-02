@@ -370,9 +370,7 @@ def test_pre_apply_failures_warn_in_autopull_and_attended_pull(fleet, monkeypatc
 
 @pytest.mark.parametrize("mode", ("attended", "quiet"))
 @pytest.mark.parametrize("dry_run", (False, True))
-def test_fail_mode_refuses_apply_but_characterizes_migration_and_history(
-    fleet, monkeypatch, mode, dry_run
-):
+def test_fail_mode_refuses_apply_and_characterizes_history(fleet, monkeypatch, mode, dry_run):
     _seed(fleet, {"note.md": b"peer content\n", "excluded.md": b"excluded peer content\n"})
     fleet.config["sync"]["sources"][0]["exclude_patterns"] = ["excluded.md"]
     canonical = fleet.local / "note.md"
@@ -394,16 +392,31 @@ def test_fail_mode_refuses_apply_but_characterizes_migration_and_history(
     if dry_run:
         assert _snapshot(fleet.root) == before
     else:
-        # Fail preflight precedes incoming apply, but the existing migration
-        # sweep occurs earlier. Attended pulls also record excluded paths;
-        # quiet pulls skip that audit class. Neither ordinary pull is zero-write.
-        assert not legacy.exists()
-        migrated = fleet.local / "note.sync-conflict-v0-20260101-100000-bbbbbbbb.md"
-        assert migrated.read_bytes() == b"legacy sidecar\n"
-        assert (sidecar.SIDECAR_DIR / "inversion-installed-at").exists()
+        # Fail preflight precedes incoming apply, and pull no longer migrates
+        # legacy conflict names or creates an inversion marker. Attended pulls
+        # still record excluded paths; quiet pulls skip that audit class.
+        assert legacy.read_bytes() == b"legacy sidecar\n"
+        assert not (fleet.local / "note.sync-conflict-v0-20260101-100000-bbbbbbbb.md").exists()
+        assert not (sidecar.SIDECAR_DIR / "inversion-installed-at").exists()
         assert statedb.db_path().exists() is (mode == "attended")
         expected_history = [("excluded", "excluded.md")] if mode == "attended" else []
         assert [(r["action"], r["rel_path"]) for r in history_rows()] == expected_history
+
+
+def test_pull_leaves_leftover_v0_copy_and_creates_no_marker(fleet, monkeypatch):
+    """Criterion 3: a real pull over a tree with a leftover v0- copy leaves its
+    name and bytes unchanged and creates no inversion-installed-at marker."""
+    _seed(fleet, {"note.md": b"peer content\n"})
+    canonical = fleet.local / "note.md"
+    canonical.write_bytes(b"local canonical\n")
+    os.utime(canonical, (1_600_000_000, 1_600_000_000))
+    leftover = fleet.local / "note.sync-conflict-v0-20260420-120000-bbbbbbbb.md"
+    leftover.write_bytes(b"old local edits\n")
+
+    result, _, _ = _run(fleet, monkeypatch, "attended")
+    assert result.total_conflicted == 1
+    assert leftover.read_bytes() == b"old local edits\n"
+    assert not (sidecar.SIDECAR_DIR / "inversion-installed-at").exists()
 
 
 def test_pullflow_contract_import_does_not_register_cli():
@@ -679,13 +692,12 @@ def test_conflict_copies_and_misnamed_device_files_never_refuse_or_duplicate(
 ):
     _seed(fleet, {"note.md": b"peer content\n"})
     record = json.loads(fleet.backend.get(device_key(PEER)))
-    stale = dict(record, last_seen_version="0.1.0")  # would trip the Track 5E gate
+    fleet.backend.put(f"devices/{PEER}.{CONFLICT_STAMP}.json", b"{not valid json}")
     for key in (
-        f"devices/{PEER}.{CONFLICT_STAMP}.json",
         f"devices/{PEER} 2.json",
         "devices/renamed.json",
     ):
-        fleet.backend.put(key, json.dumps(stale).encode())
+        fleet.backend.put(key, json.dumps(record).encode())
     fleet.backend.put("devices/.syncthing.x.json.tmp", b"{")
 
     result, _, _ = _run(fleet, monkeypatch, "attended")
