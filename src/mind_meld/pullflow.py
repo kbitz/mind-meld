@@ -4195,7 +4195,7 @@ def _pull_core(
         registered_ids = {my_device_id, *inventory.vanished, *(d["device_id"] for d in all_devices)}
         # A device entry that vanished mid-read is waiting, not corrupt and not
         # unknown. Its id stays in the manifest set (its tombstones still
-        # apply); only its version check and its files are skipped.
+        # apply), while its files wait for the next pull.
         vanished_entries = [
             i
             for i in inventory.vanished

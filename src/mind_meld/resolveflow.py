@@ -170,32 +170,26 @@ def _find_conflict_files(
     entry sits inside an `include_dirs` directory (e.g. user customizes
     `include_files: ["projects/notes.md"]` AND `include_dirs:
     ["projects"]`). Without dedup, `mm conflicts` shows duplicate rows
-    and `mm gc --conflicts` double-counts reaped files. Key is
-    `(src_name, conflict_path)` not bare `Path`: two configured sources
-    could legitimately reference overlapping subtrees, and dedup must
-    preserve source attribution.
+    and `mm gc --conflicts` double-counts reaped files. Dedup keeps source
+    attribution when two configured sources reference overlapping subtrees.
+    Walkable hits use file identity. Leftover hits use directory-entry
+    identity so separately named copies are still visible when they share bytes.
     """
     hits: list[tuple[str, Path, Path | None]] = []
-    # Group 7 preflight #3 + D6: dedup key uses filesystem identity
-    # (src_name, st_dev, st_ino) when stat succeeds — handles APFS
-    # case-mismatched config (e.g. include_dirs ["projects"] +
-    # include_files ["Projects/notes.md"]) correctly. Falls back to
-    # (src_name, str(path)) when stat fails (race window between glob
-    # and dedup) so we never silently drop a conflict file just because
-    # of a transient stat error. The src_name component preserves source
-    # attribution when two configured sources legitimately reference
-    # overlapping subtrees.
-    seen: set[tuple[str, int, int] | tuple[str, str]] = set()
+    seen: set[tuple[str, tuple[int, int] | tuple[int, int, str] | Path]] = set()
 
-    def _identity_key(src_name: str, conflict_path: Path) -> tuple[str, int, int] | tuple[str, str]:
+    def _identity_key(conflict_path: Path) -> tuple[int, int] | tuple[int, int, str] | Path:
+        if is_pre_inversion_conflict_filename(conflict_path.name):
+            return _leftover_entry_key(conflict_path)
+        # File identity keeps ordinary APFS case aliases from becoming duplicate hits.
         try:
             st = conflict_path.stat()
         except OSError:
-            return (src_name, str(conflict_path))
-        return (src_name, st.st_dev, st.st_ino)
+            return conflict_path
+        return st.st_dev, st.st_ino
 
     def _try_add(src_name: str, conflict_path: Path, canonical: Path | None) -> None:
-        key = _identity_key(src_name, conflict_path)
+        key = (src_name, _identity_key(conflict_path))
         if key in seen:
             return
         seen.add(key)

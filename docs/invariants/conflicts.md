@@ -23,11 +23,12 @@ Tests: `tests/test_conflict_copy.py`, `tests/test_conflictdiff.py`, `tests/test_
 
 **Leftover pre-v0.9.2 (`v0-`) copies.** Pre-v0.9.2 support was retired: mm never renames, migrates, resolves, prompts on, overwrites, or reaps `.sync-conflict-v0-*` copies. They stay excluded from push and pull (`manifest.is_conflict_filename` / `core._filter_excluded_paths`), skipped by `_apply_conflict`'s same-peer cleanup (`_existing_post_inversion_sidecars_from_peer`), and kept by `mm gc --conflicts` (`_gc_old_conflict_files`). `mm conflicts` and `mm resolve` split them out (`_split_leftover_copies`), name each on one `mm: warning:` line (`_leftover_copy_warning`, sanitized through `safety`), leave both copy and original untouched, and do not exit non-zero because of them.
 
-The warning appears once per discovered leftover entry, even when overlapping
-sources reach its parent through different paths. It tells the owner to
-preserve edits in a separate regular file and replace any original link to the
-copy before deleting the copy by hand. `mm resolve PATH` matches a leftover
-by its parent directory identity and its own name. A leftover symlink can
+The warning appears once per leftover directory entry, even when overlapping
+sources reach its parent through different paths. Distinct leftover names
+receive their own warnings when they link to the same file. The warning tells
+the owner to preserve edits in a separate regular file and replace any original
+link to the copy before deleting the copy by hand. `mm resolve PATH` matches a
+leftover by its parent directory identity and its own name. A leftover symlink can
 select only its own discovered entry.
 
 **Pull reads one device inventory (Track 87A).** `_refuse_unreadable_devices` takes the pull's single `devices.inventory_devices` result. Only a key-named entry (`devices/<id>.json` holding that id) is a device: a conflict copy of one (`<id>.sync-conflict-...json`, `<id> 2.json`, `(conflicted copy)`), a misnamed file and a body whose id is not its file name are foreign, so a stale copy of a peer's record can neither refuse the pull nor appear as a second device. A key-named entry that is unreadable or shape-invalid refuses by storage key before pull reads peer manifests or applies files. One that vanished mid-read is waiting, not corrupt, and does not refuse. Conflict-name rules: `find_conflict_copies` recognizes iCloud, Dropbox and Syncthing names (`manifest.json.sync-conflict-20260101-101010-ABCDEFG.enc`, stacked, or extensionless); `mm-crypto-init.preserved-*` never matches; a candidate gone at validation is skipped silently. See [sync.md](sync.md#syncthing-tolerant-reads-and-waiting-track-87a).

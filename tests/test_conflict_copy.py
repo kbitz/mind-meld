@@ -5812,6 +5812,38 @@ class TestLeftoverPreInversionCopies173A:
         assert copy.read_bytes() == b"ordinary peer copy\n"
         assert unlisted.readlink() == copy
 
+    @pytest.mark.parametrize("link_kind", ["hardlink", "symlink"])
+    def test_distinct_leftover_names_warn_even_when_they_share_file_bytes(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, link_kind: str
+    ) -> None:
+        runner, app, memory = self._setup_cli_env(tmp_path, monkeypatch)
+        first = memory / "first.sync-conflict-v0-20260420-120000-devA1234.md"
+        second = memory / "second.sync-conflict-v0-20260420-120000-devA1234.md"
+        first.write_bytes(b"old local edits\n")
+        if link_kind == "hardlink":
+            second.hardlink_to(first)
+        else:
+            second.symlink_to(first.name)
+        monkeypatch.setattr(
+            typer, "prompt", lambda *a, **kw: pytest.fail("must not prompt for leftover v0- copies")
+        )
+
+        for command in ("conflicts", "resolve"):
+            result = runner.invoke(app, [command])
+            assert result.exit_code == 0, result.output
+            warnings = result.stderr.splitlines()
+            assert len(warnings) == 2
+            for copy in (first, second):
+                assert sum(copy.name in line for line in warnings) == 1
+
+        for copy in (first, second):
+            result = runner.invoke(app, ["resolve", str(copy)])
+            assert result.exit_code == 0, result.output
+            warning = result.stderr.splitlines()
+            assert len(warning) == 1 and copy.name in warning[0]
+            assert copy.read_bytes() == b"old local edits\n"
+        assert first.samefile(second)
+
     def test_rerun_after_failed_promote_never_shows_pre_inversion_labels_for_v0_copy(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
