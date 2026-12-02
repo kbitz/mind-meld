@@ -4758,7 +4758,9 @@ def resolve(
 ) -> None:
     """Interactively resolve .sync-conflict-* files.
 
-    For each conflict: prints color LOCAL/REMOTE banners (with peer-name
+    Leftover .sync-conflict-v0-* copies receive a warning and stay in place.
+
+    For each walkable conflict: prints color LOCAL/REMOTE banners (with peer-name
     attribution when known), a 3-number divergence summary, the unified
     diff, then prompts:
       (l)ocal / (r)emote / (m)erge / (p)romote / (s)kip [default] / (a)bort.
@@ -4776,7 +4778,7 @@ def resolve(
     different documents that merely collided on a name. The promoted
     file syncs only when the source's include rules cover that new
     name (include_files sources match exact configured names, so a
-    from-/local- name will not sync until you add it).
+    from- name will not sync until you add it).
     (s)kip leaves both files on disk for now; you can run `mm resolve`
     again later or delete the .sync-conflict-* file manually. The next
     `mm pull` does NOT re-prompt unless remote changes again. A later
@@ -4811,8 +4813,16 @@ def resolve(
         hits = resolveflow._find_conflict_files(config)
 
         if path is not None:
-            target = Path(path).expanduser().resolve()
-            hits = [h for h in hits if h[1] == target]
+            requested = Path(path).expanduser()
+            matches = []
+            if manifest.is_pre_inversion_conflict_filename(requested.name):
+                # Match the warned-on directory entry without following its final link.
+                named = requested.parent.resolve() / requested.name
+                matches = [h for h in hits if h[1] == named]
+            if not matches:
+                target = requested.resolve()
+                matches = [h for h in hits if h[1] == target]
+            hits = matches
             if not hits:
                 core._error(f"No conflict file matching: {path}", fix="mm conflicts")
 

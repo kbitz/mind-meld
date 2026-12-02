@@ -192,7 +192,15 @@ If `/retro-fleet` looks empty or out of date, check `command -v mm` and `mm --ve
 
 To roll back to a release that supports your shared folder's format, run `UV_VENV_CLEAR=1 pipx install --force git+https://github.com/kbitz/mind-meld.git@vX.Y.Z`. It stays pinned until you run `mm update`. If you use `/retro-fleet`, move `~/.local/share/mind-meld/agent-skills/retro-fleet` aside as a backup, then run `mm install-skills` to install the matching skill.
 
-`mm pull` no longer refuses machines whose last push came from an mm older than 0.9.2 and still refuses an unreadable device record. `mm pull` and `mm resolve` no longer rename pre-v0.9.2 conflict copies; `mm conflicts` (which drops its Mode column) and `mm resolve` name each leftover `.sync-conflict-v0-` copy on a warning line and leave it for you to compare and delete by hand, and `c`/`f` at the `mm resolve` prompt now skip like any other unrecognized key. Run `mm conflicts` on each machine before upgrading and resolve any unprefixed conflict copy carrying a date before `20260425` first.
+`mm pull` no longer refuses machines whose last push came from an mm older than
+0.9.2 and still refuses an unreadable device record. `mm pull` and `mm resolve`
+no longer rename pre-v0.9.2 conflict copies. `mm conflicts` drops the Mode column,
+and `c` and `f` at the `mm resolve` prompt now skip like other unrecognized keys.
+Both commands warn about each leftover `.sync-conflict-v0-` copy and leave it in
+place. Before deleting a leftover by hand, save any edits you want in a separate
+file. If the original links to the copy, replace the link with a regular file
+first. Run `mm conflicts` on each machine before upgrading and resolve any
+unprefixed conflict copy carrying a date before `20260425` first.
 
 ## Troubleshooting
 

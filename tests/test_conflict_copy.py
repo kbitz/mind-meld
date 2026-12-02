@@ -2505,7 +2505,6 @@ class TestResolveLocalMtimeBump:
         monkeypatch.setattr(cli_module, "get_backend", lambda c: None)
         monkeypatch.setattr(pullflow, "get_backend", lambda c: None)
         monkeypatch.setattr(pullflow, "_refuse_unreadable_devices", lambda *a, **kw: None)
-        monkeypatch.setattr(resolveflow, "_find_conflict_files", lambda *a, **kw: [])
         monkeypatch.setattr(pullflow, "collect_tombstones", lambda *a, **kw: {})
 
         with pytest.raises(typer.Abort):
@@ -2605,7 +2604,6 @@ class TestResolveLocalMtimeBump:
         monkeypatch.setattr(cli_module, "get_backend", lambda c: None)
         monkeypatch.setattr(pullflow, "get_backend", lambda c: None)
         monkeypatch.setattr(pullflow, "_refuse_unreadable_devices", lambda *a, **kw: None)
-        monkeypatch.setattr(resolveflow, "_find_conflict_files", lambda *a, **kw: [])
         monkeypatch.setattr(pullflow, "collect_tombstones", lambda *a, **kw: {})
         monkeypatch.setattr(core, "_cleanup_conflict_copies", lambda *a, **kw: None)
 
@@ -5652,7 +5650,9 @@ class TestResolveRecheckBeforeWrite155A:
 class TestLeftoverPreInversionCopies173A:
     """Criteria 3, 4, and 8: leftover v0- copies are warned on and left in place."""
 
-    def _setup_cli_env(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    def _setup_cli_env(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, overlapping_sources: bool = False
+    ):
         from typer.testing import CliRunner
 
         from mind_meld import cli, config
@@ -5663,21 +5663,23 @@ class TestLeftoverPreInversionCopies173A:
         storage_dir = tmp_path / "storage"
         storage_dir.mkdir()
         cfg_path = tmp_path / "config.toml"
+        source = {
+            "name": "notes",
+            "path": str(src),
+            "type": "generic",
+            "include_dirs": ["memory"],
+            "include_files": [],
+        }
+        sources = [source]
+        if overlapping_sources:
+            sources.append({**source, "name": "overlapping-notes"})
         config.save_config(
             {
                 "device": {"id": "devself1", "name": "Self"},
                 "storage": {"path": str(storage_dir)},
                 "sync": {
                     "max_file_size": 52_428_800,
-                    "sources": [
-                        {
-                            "name": "notes",
-                            "path": str(src),
-                            "type": "generic",
-                            "include_dirs": ["memory"],
-                            "include_files": [],
-                        }
-                    ],
+                    "sources": sources,
                 },
             },
             cfg_path,
@@ -5688,10 +5690,13 @@ class TestLeftoverPreInversionCopies173A:
         monkeypatch.setattr("mind_meld.lockfile.LOCK_PATH", lock_path)
         return CliRunner(), cli.app, memory
 
+    @pytest.mark.parametrize("overlapping_sources", [False, True])
     def test_conflicts_and_resolve_cli_warn_on_leftovers_without_prompting(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, overlapping_sources: bool
     ) -> None:
-        runner, app, memory = self._setup_cli_env(tmp_path, monkeypatch)
+        runner, app, memory = self._setup_cli_env(
+            tmp_path, monkeypatch, overlapping_sources=overlapping_sources
+        )
         orig = memory / "role.md"
         orig.write_bytes(b"current bytes\n")
         v0_with_orig = memory / "role.sync-conflict-v0-20260420-120000-devA1234.md"
@@ -5733,6 +5738,51 @@ class TestLeftoverPreInversionCopies173A:
         assert orig.read_bytes() == b"current bytes\n"
         assert v0_with_orig.read_bytes() == b"old local edits\n"
         assert v0_missing_orig.read_bytes() == b"orphan old local edits\n"
+
+    @pytest.mark.parametrize("command", ["conflicts", "resolve"])
+    def test_leftover_warning_preserves_edits_when_original_links_to_copy(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
+    ) -> None:
+        runner, app, memory = self._setup_cli_env(tmp_path, monkeypatch)
+        copy = memory / "role.sync-conflict-v0-20260420-120000-devA1234.md"
+        copy.write_bytes(b"old local edits\n")
+        original = memory / "role.md"
+        original.symlink_to(copy.name)
+        monkeypatch.setattr(
+            typer, "prompt", lambda *a, **kw: pytest.fail("must not prompt for leftover v0- copies")
+        )
+
+        result = runner.invoke(app, [command])
+
+        assert result.exit_code == 0, result.output
+        warning = result.stderr.splitlines()
+        assert len(warning) == 1
+        assert "separate regular file" in warning[0]
+        assert "replace the link with a regular file" in warning[0]
+        assert original.readlink() == Path(copy.name)
+        assert copy.read_bytes() == b"old local edits\n"
+
+    def test_resolve_targets_a_leftover_symlink_by_its_listed_name(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        runner, app, memory = self._setup_cli_env(tmp_path, monkeypatch)
+        target = memory / "saved-edits.md"
+        target.write_bytes(b"saved edits\n")
+        copy = memory / "gone.sync-conflict-v0-20260420-120000-devA1234.md"
+        copy.symlink_to(target.name)
+        monkeypatch.setattr(
+            typer, "prompt", lambda *a, **kw: pytest.fail("must not prompt for leftover v0- copies")
+        )
+
+        result = runner.invoke(app, ["resolve", str(copy)])
+
+        assert result.exit_code == 0, result.output
+        warning = result.stderr.splitlines()
+        assert len(warning) == 1
+        assert warning[0].startswith("mm: warning: ")
+        assert copy.name in warning[0]
+        assert copy.readlink() == Path(target.name)
+        assert target.read_bytes() == b"saved edits\n"
 
     def test_rerun_after_failed_promote_never_shows_pre_inversion_labels_for_v0_copy(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]

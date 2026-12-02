@@ -17,7 +17,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from mind_meld import core, pullflow, pullplan, resolveflow
+from mind_meld import core, pullflow, pullplan
 from mind_meld.cli import (
     _held_breadcrumb_detail,
     _held_count_phrase,
@@ -1553,10 +1553,8 @@ class TestWarningsSurvivePartialPull:
         monkeypatch.setattr(core, "_cleanup_conflict_copies", raising_cleanup)
         monkeypatch.setattr(cli_module, "get_backend", lambda c: None)
         monkeypatch.setattr(pullflow, "get_backend", lambda c: None)
-        # Track 5E: bypass the fleet-version check + migration sweep so
-        # the test stays scoped to corrupt-peer warning routing.
+        # Keep the test scoped to corrupt-peer warning routing.
         monkeypatch.setattr(pullflow, "_refuse_unreadable_devices", lambda *a, **kw: None)
-        monkeypatch.setattr(resolveflow, "_find_conflict_files", lambda *a, **kw: [])
         monkeypatch.setattr(
             pullflow,
             "collect_tombstones",
@@ -1660,12 +1658,8 @@ class TestWriteSyncLogBestEffort:
         monkeypatch.setattr(pullflow, "write_sync_log", boom_write_sync_log)
         monkeypatch.setattr(cli_module, "get_backend", lambda c: None)
         monkeypatch.setattr(pullflow, "get_backend", lambda c: None)
-        # Track 5E: _pull_core's fleet-version check fires before any
-        # other I/O. This unit test stubs get_backend → None to isolate
-        # sync-log behavior, so the fleet check has no real backend to
-        # query — bypass it.
+        # Bypass the unreadable-device refusal to isolate sync-log behavior.
         monkeypatch.setattr(pullflow, "_refuse_unreadable_devices", lambda *a, **kw: None)
-        monkeypatch.setattr(resolveflow, "_find_conflict_files", lambda *a, **kw: [])
         monkeypatch.setattr(
             pullflow,
             "collect_tombstones",

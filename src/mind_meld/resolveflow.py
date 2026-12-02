@@ -265,7 +265,7 @@ def _find_conflict_files(
                 # in the canonical name as glob syntax and also match a
                 # different file that shares a prefix (notes.md vs
                 # notes.sync-conflict-log.md). Ownership is exact Path equality
-                # via the shared parser, checked before stat/migration.
+                # via the shared parser, checked before stat.
                 for conflict_path in parent_dir.glob(f"*{CONFLICT_INFIX}*"):
                     if not is_conflict_filename(conflict_path.name):
                         continue
@@ -292,31 +292,32 @@ def _find_conflict_files(
 def _split_leftover_copies(
     hits: list[tuple[str, Path, Path | None]],
 ) -> tuple[list[tuple[str, Path, Path | None]], list[tuple[str, Path, Path | None]]]:
-    """Partition conflict hits into (walkable, pre-v0.9.2 v0- leftovers)."""
+    """Separate walkable hits from distinct pre-v0.9.2 leftover paths."""
     walkable: list[tuple[str, Path, Path | None]] = []
-    leftovers: list[tuple[str, Path, Path | None]] = []
+    leftovers: dict[Path, tuple[str, Path, Path | None]] = {}
     for hit in hits:
         if is_pre_inversion_conflict_filename(hit[1].name):
-            leftovers.append(hit)
+            leftovers.setdefault(hit[1], hit)
         else:
             walkable.append(hit)
-    return walkable, leftovers
+    return walkable, list(leftovers.values())
 
 
 def _leftover_copy_warning(cpath: Path, canonical: Path | None) -> str:
     """Return one-line warning copy for a leftover pre-v0.9.2 ``v0-`` conflict copy."""
-    copy_str = safe_terminal_str(cpath)
+    description = (
+        f"{safe_terminal_str(cpath)} is a conflict copy from before v0.9.2 "
+        "holding this machine's older edits"
+    )
+    preserve = "Save any edits you want to keep in a separate regular file."
     if canonical is not None:
-        orig_str = safe_terminal_str(canonical)
         return (
-            f"{copy_str} is a conflict copy from before v0.9.2 holding this machine's "
-            f"older edits (left in place); compare it with {orig_str} by hand, "
-            "keep what you need, then delete it."
+            f"{description} (left in place). Compare it with {safe_terminal_str(canonical)} "
+            f"by hand. {preserve} If the original links to this copy, replace the link "
+            "with a regular file before deleting the copy."
         )
     return (
-        f"{copy_str} is a conflict copy from before v0.9.2 holding this machine's "
-        "older edits (original missing; left in place); keep what you need by hand, "
-        "then delete it."
+        f"{description} (original missing; left in place). {preserve} Then delete the copy by hand."
     )
 
 
