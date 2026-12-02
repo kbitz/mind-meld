@@ -379,7 +379,6 @@ _OBSOLETE_ROUTING_CITATIONS: dict[tuple[str, str], str] = {
         for symbol in [
             "ApplyOutcome",
             "ConflictMode",
-            "INVERSION_MIN_VERSION",
             "PULL_NOT_PREVIEWED",
             "PullResult",
             "_ApplyReporter",
@@ -395,7 +394,6 @@ _OBSOLETE_ROUTING_CITATIONS: dict[tuple[str, str], str] = {
             "_apply_incoming_file",
             "_apply_merge",
             "_apply_write",
-            "_check_fleet_version_or_refuse",
             "_conflict_name_is_free",
             "_conflict_review_notice",
             "_detect_case_insensitive_fs",

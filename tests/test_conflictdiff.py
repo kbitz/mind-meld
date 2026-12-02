@@ -5,7 +5,7 @@ do not exercise any CLI surface. Integration tests for the prompt sites
 themselves live in test_conflict_copy.py.
 
 Coverage targets, per the eng-review test plan:
-* render_prompt: post-inversion + pre-inversion copy
+* render_prompt: copy, merge/promote/newer options, drop counts
 * render_banner: local vs remote, peer_name set / None / ambiguous,
   adversarial OSC 52 in path AND device_name
 * count_divergent_lines: empty, only +, only -, mixed, header exclusion
@@ -32,8 +32,8 @@ from mind_meld.conflictdiff import (
 
 
 class TestRenderPrompt:
-    def test_post_inversion_lines(self) -> None:
-        out = render_prompt("notes.md", "notes.sync-conflict-X.md", "post_inversion")
+    def test_prompt_lines(self) -> None:
+        out = render_prompt("notes.md", "notes.sync-conflict-X.md")
         assert "(l)ocal" in out
         assert "discard notes.sync-conflict-X.md" in out
         assert "keep notes.md as-is" in out
@@ -42,31 +42,19 @@ class TestRenderPrompt:
         assert "(s)kip" in out
         assert "(a)bort" in out
 
-    def test_pre_inversion_flips_local_remote_actions(self) -> None:
-        out = render_prompt("notes.md", "v0-notes.sync-conflict-X.md", "pre_inversion")
-        # In pre-inversion the conflict file holds LOCAL bytes; (l)ocal
-        # promotes the conflict file over canonical, (r)emote discards it.
-        assert "promote v0-notes.sync-conflict-X.md (your local edits) over notes.md" in out
-        assert "discard v0-notes.sync-conflict-X.md (your local edits); keep notes.md as-is" in out
-
-    def test_skip_and_abort_copy_mode_independent(self) -> None:
-        post = render_prompt("a", "b", "post_inversion")
-        pre = render_prompt("a", "b", "pre_inversion")
-        # The (s)kip and (a)bort lines are identical across modes.
-        assert "leave both files on disk" in post
-        assert "leave both files on disk" in pre
-        assert "stop reviewing; exit" in post
-        assert "stop reviewing; exit" in pre
+    def test_skip_and_abort_copy(self) -> None:
+        out = render_prompt("a", "b")
+        assert "leave both files on disk" in out
+        assert "stop reviewing; exit" in out
 
     def test_merge_option_absent_by_default(self) -> None:
-        out = render_prompt("notes.md", "notes.sync-conflict-X.md", "post_inversion")
+        out = render_prompt("notes.md", "notes.sync-conflict-X.md")
         assert "(m)erge" not in out
 
     def test_merge_option_clean_when_available_zero_conflicts(self) -> None:
         out = render_prompt(
             "notes.md",
             "notes.sync-conflict-X.md",
-            "post_inversion",
             merge_available=True,
             merge_conflicts=0,
         )
@@ -78,7 +66,6 @@ class TestRenderPrompt:
         out = render_prompt(
             "notes.md",
             "notes.sync-conflict-X.md",
-            "post_inversion",
             merge_available=True,
             merge_conflicts=2,
         )
@@ -90,33 +77,20 @@ class TestRenderPrompt:
         out = render_prompt(
             "notes.md",
             "notes.sync-conflict-X.md",
-            "post_inversion",
             merge_available=True,
             merge_conflicts=1,
         )
         assert "1 <<<<<<< region" in out
         assert "1 <<<<<<< regions" not in out
 
-    def test_merge_option_renders_in_pre_inversion_mode(self) -> None:
-        out = render_prompt(
-            "notes.md",
-            "v0-notes.sync-conflict-X.md",
-            "pre_inversion",
-            merge_available=True,
-            merge_conflicts=0,
-        )
-        assert "(m)erge" in out
-        assert "promote v0-notes.sync-conflict-X.md" in out
-
     def test_promote_option_absent_by_default(self) -> None:
-        out = render_prompt("notes.md", "notes.sync-conflict-X.md", "post_inversion")
+        out = render_prompt("notes.md", "notes.sync-conflict-X.md")
         assert "(p)romote" not in out
 
     def test_promote_option_present_when_available(self) -> None:
         out = render_prompt(
             "notes.md",
             "notes.sync-conflict-X.md",
-            "post_inversion",
             promote_available=True,
         )
         assert "(p)romote" in out
@@ -128,7 +102,6 @@ class TestRenderPrompt:
         out = render_prompt(
             "notes.md",
             "notes.sync-conflict-X.md",
-            "post_inversion",
             merge_available=True,
             merge_conflicts=0,
             promote_available=True,
@@ -137,18 +110,17 @@ class TestRenderPrompt:
         assert "(p)romote" in out
 
     def test_drop_counts_omitted_when_unset(self) -> None:
-        out = render_prompt("notes.md", "notes.sync-conflict-X.md", "post_inversion")
+        out = render_prompt("notes.md", "notes.sync-conflict-X.md")
         # Default behavior (binary content / no diff) -- no drop annotation.
         assert "drops" not in out
 
-    def test_drop_counts_post_inversion(self) -> None:
+    def test_drop_counts(self) -> None:
         # M=0 local-only, N=1 remote-only: this is the screenshot case.
         # (l)ocal end-state = local bytes, drops the 1 peer-only line.
         # (r)emote end-state = remote bytes, drops 0 of the user's lines.
         out = render_prompt(
             "notes.md",
             "notes.sync-conflict-X.md",
-            "post_inversion",
             local_only_lines=0,
             remote_only_lines=1,
         )
@@ -158,30 +130,10 @@ class TestRenderPrompt:
         assert "drops 1 peer line" in local_line
         assert "drops 0 of your lines" in remote_line
 
-    def test_drop_counts_pre_inversion(self) -> None:
-        # In pre_inversion the actions flip: (l)ocal promotes the conflict
-        # file (your local edits), (r)emote keeps canonical (remote bytes).
-        # The semantic drop counts are still local_only/remote_only --
-        # the caller is responsible for mapping the raw diff m/n correctly.
-        out = render_prompt(
-            "notes.md",
-            "v0-notes.sync-conflict-X.md",
-            "pre_inversion",
-            local_only_lines=2,
-            remote_only_lines=3,
-        )
-        local_line = next(line for line in out.splitlines() if "(l)ocal" in line)
-        remote_line = next(line for line in out.splitlines() if "(r)emote" in line)
-        # (l)ocal end-state = local bytes, drops the 3 peer-only lines.
-        assert "drops 3 peer lines" in local_line
-        # (r)emote end-state = remote bytes, drops the 2 of-yours.
-        assert "drops 2 of your lines" in remote_line
-
     def test_drop_counts_pluralization(self) -> None:
         out = render_prompt(
             "notes.md",
             "notes.sync-conflict-X.md",
-            "post_inversion",
             local_only_lines=1,
             remote_only_lines=1,
         )
@@ -199,7 +151,6 @@ class TestRenderPrompt:
         out = render_prompt(
             "notes.md",
             "notes.sync-conflict-X.md",
-            "post_inversion",
             local_only_lines=0,
             remote_only_lines=0,
         )
@@ -212,13 +163,11 @@ class TestRenderPrompt:
         local_only_set = render_prompt(
             "notes.md",
             "notes.sync-conflict-X.md",
-            "post_inversion",
             local_only_lines=2,
         )
         remote_only_set = render_prompt(
             "notes.md",
             "notes.sync-conflict-X.md",
-            "post_inversion",
             remote_only_lines=3,
         )
         assert "drops" not in local_only_set
@@ -471,14 +420,13 @@ class TestMergeHasLineStructure:
 
 class TestNewerPromptOption:
     def test_newer_absent_by_default(self) -> None:
-        out = render_prompt("notes.md", "notes.sync-conflict-X.md", "post_inversion")
+        out = render_prompt("notes.md", "notes.sync-conflict-X.md")
         assert "(n)ewer" not in out
 
     def test_newer_present_with_desc(self) -> None:
         out = render_prompt(
             "notes.md",
             "notes.sync-conflict-X.md",
-            "post_inversion",
             newer_available=True,
             newer_desc="REMOTE, 2d newer",
         )
@@ -492,7 +440,6 @@ class TestNewerPromptOption:
         out = render_prompt(
             "notes.md",
             "notes.sync-conflict-X.md",
-            "post_inversion",
             newer_available=True,
             newer_desc="",
         )

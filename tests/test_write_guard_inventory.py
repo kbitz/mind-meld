@@ -660,19 +660,6 @@ REVIEWED = {
             "open(path, 'rb')",
         ],
     ),
-    "resolveflow.py:_ensure_inversion_marker": (
-        *_GUARDED,
-        [
-            "sidecar.SIDECAR_DIR.mkdir(parents=True, exist_ok=True)",
-        ],
-    ),
-    "resolveflow.py:_migrate_pre_inversion_conflict": (
-        "residual",
-        "migration rename (replaces any target) outside frozen inventory",
-        [
-            "path.rename(new_path)",
-        ],
-    ),
     "resolveflow.py:_promote_conflict_file": (
         "residual",
         "promotion link creates canonical content; link/unlink outside frozen inventory",
@@ -689,8 +676,6 @@ REVIEWED = {
         [
             "os.link(cpath, target_canonical, follow_symlinks=False)",
             "os.unlink(cpath)",
-            "cpath.unlink()",
-            "cpath.rename(canonical)",
             "cpath.unlink()",
             "cpath.unlink()",
             "cpath.rename(canonical)",

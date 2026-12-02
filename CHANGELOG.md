@@ -2,6 +2,26 @@
 
 All notable changes to Mind Meld will be documented in this file.
 
+## [2.0.1] - 2026-12-02
+
+Version 2.0.1 stops automatic renaming and resolution of conflict copies from before v0.9.2, warns about leftover copies to handle by hand, and accepts peers last pushed by an older mm.
+
+### Changed
+
+- `mm pull` and `mm resolve` no longer rename or resolve conflict copies from before v0.9.2 (names containing `.sync-conflict-v0-`); `mm conflicts` and `mm resolve` name each such copy on a warning line and leave it for you to compare and delete by hand, `mm conflicts` drops its Mode column, `c` and `f` at the `mm resolve` prompt now skip like any other unrecognized key, and `mm pull` no longer refuses a machine whose last push came from an mm older than 0.9.2.
+- `mm pull` accepts peers whose last reported version predates v0.9.2.
+- Pressing `c` or `f` in `mm resolve` skips the conflict.
+- `mm conflicts` and `mm resolve` warn once per leftover `v0-` copy and leave it available for manual recovery.
+
+### Removed
+
+- `mm conflicts` omits the `Mode` column.
+
+### Upgrade notes
+
+- A conflict copy from before v0.9.2 that was never renamed (its name carries a date before 20260425 and no `v0-`) is now treated as an ordinary copy, so run `mm conflicts` on each machine before upgrading and resolve any such copy first.
+- The upgrade guide explains how same-peer cleanup can remove a restored, unprefixed conflict copy dated before `20260425`.
+
 ## [2.0.0] - 2026-11-28
 
 Version 2.0.0 syncs agent context over a Syncthing folder across macOS and Arch Linux machines, replacing the 1.x iCloud Drive transport.

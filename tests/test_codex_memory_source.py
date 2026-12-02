@@ -957,7 +957,7 @@ class TestCodexMemoryPullAndConfinement:
         assert res.total_conflicted == 1
 
         env.activate(DEV_B)
-        hits = resolveflow._find_conflict_files(dev_b.cfg, migrate_pre_inversion=False)
+        hits = resolveflow._find_conflict_files(dev_b.cfg)
         assert any(src == "codex-memory" and DEV_A in str(cpath) for src, cpath, _ in hits)
         listed = runner.invoke(cli.app, ["conflicts"])
         assert listed.exit_code == 0, listed.output

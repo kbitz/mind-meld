@@ -412,9 +412,12 @@ class TestApplyIncomingFile:
         local.write_bytes(b"local content")
         _set_mtime(local, datetime(2026, 4, 21, 10, 0, tzinfo=timezone.utc))
 
-        # Plant a pre-inversion (v0-) sidecar from devA1234.
+        # Plant a leftover pre-v0.9.2 (v0-) sidecar AND a stale post-inversion
+        # (-v1-) sidecar from the same peer devA1234.
         v0_sidecar = local.parent / "user_role.sync-conflict-v0-20260101-100000-devA1234.md"
         v0_sidecar.write_bytes(b"local-bytes-from-pre-inversion-era")
+        stale_v1 = local.parent / "user_role.sync-conflict-20260420-100000-v1-devA1234.md"
+        stale_v1.write_bytes(b"older peer bytes")
 
         info = _remote_info("remotehash", datetime(2026, 4, 21, 12, 0, tzinfo=timezone.utc))
         pullflow._apply_incoming_file(
@@ -425,14 +428,15 @@ class TestApplyIncomingFile:
             remote_device_id="devA1234",
         )
 
-        # Both sidecars co-exist: v0- (pre-inversion, local bytes) AND a
-        # fresh post-inversion sidecar (peer bytes).
+        # Stale -v1- sidecar is reaped; fresh -v1- sidecar is written; leftover
+        # v0- copy keeps its exact name and bytes.
+        assert not stale_v1.exists()
         all_sidecars = sorted(local.parent.glob(f"*{CONFLICT_INFIX}*"))
         assert len(all_sidecars) == 2
         v0_files = [s for s in all_sidecars if "sync-conflict-v0-" in s.name]
         post_files = [s for s in all_sidecars if "sync-conflict-v0-" not in s.name]
-        assert len(v0_files) == 1
-        assert v0_files[0].read_bytes() == b"local-bytes-from-pre-inversion-era"
+        assert v0_files == [v0_sidecar]
+        assert v0_sidecar.read_bytes() == b"local-bytes-from-pre-inversion-era"
         assert len(post_files) == 1
         assert post_files[0].read_bytes() == b"current peer bytes"
 
@@ -832,6 +836,37 @@ class TestGcOldConflictFiles:
         assert (
             "Conflicts: candidates=0 deleted=0 failed=0 skipped=0 kept=3 repairs=0 repair-failed=0"
         ) in text
+
+    def test_v0_copy_matching_canonical_bytes_is_kept_by_gc(self, tmp_path: Path) -> None:
+        """Criterion 3: a 40-day-old v0- copy whose original holds identical bytes
+        is still never reaped by `mm gc --conflicts` apply and counts as kept."""
+        src = tmp_path / "src"
+        memory = src / "memory"
+        memory.mkdir(parents=True)
+        pinned_now = datetime(2026, 9, 3, 12, 0, tzinfo=timezone.utc)
+        old_ts = (pinned_now - timedelta(days=40)).strftime("%Y%m%d-%H%M%S")
+
+        (memory / "same.md").write_bytes(b"identical bytes")
+        v0_copy = memory / f"same.sync-conflict-v0-{old_ts}-devA1234.md"
+        v0_copy.write_bytes(b"identical bytes")
+
+        config = {
+            "sync": {
+                "sources": [
+                    {
+                        "name": "s1",
+                        "path": str(src),
+                        "type": "generic",
+                        "include_dirs": ["memory"],
+                        "include_files": [],
+                    }
+                ]
+            },
+        }
+        outcome = _gc_old_conflict_files(config, dry_run=False, verbose=False, now=pinned_now)
+        assert (outcome.deleted, outcome.failed, outcome.skipped, outcome.kept) == (0, 0, 0, 1)
+        assert v0_copy.exists()
+        assert v0_copy.read_bytes() == b"identical bytes"
 
     def test_dry_run_does_not_delete(self, tmp_path: Path) -> None:
         """dry_run=True lists but preserves everything."""
@@ -1359,44 +1394,6 @@ class TestFindConflictFilesNestedDedup:
         # same inode; (st_dev, st_ino) dedup collapses to ONE hit.
         assert len(hits) == 1
 
-    def test_dedup_in_lock_protected_migration_path(self, tmp_path: Path, monkeypatch) -> None:
-        """`mm pull` and `mm resolve` call the function with
-        migrate_pre_inversion=True, which renames pre-inversion files
-        mid-scan. A nested-overlap pre-inversion conflict must surface
-        exactly once after migration — once renamed by the rglob pass,
-        the sibling-glob does not re-discover it under the old name
-        (file no longer exists at that path) and the dedup guards
-        against any future re-introduction."""
-        from mind_meld.resolveflow import _ensure_inversion_marker
-
-        sidecar_dir = tmp_path / "sidecar"
-        monkeypatch.setattr("mind_meld.sidecar.SIDECAR_DIR", sidecar_dir)
-
-        src = tmp_path / "gstack"
-        (src / "projects").mkdir(parents=True)
-        (src / "projects" / "notes.md").write_bytes(b"canonical")
-        # Pre-inversion conflict file: backdate mtime so the migration
-        # mtime gate (5E ship-fix) treats it as legacy and renames it.
-        pre_inversion = src / "projects" / "notes.sync-conflict-20260301-100000-devA1234.md"
-        pre_inversion.write_bytes(b"divergent")
-        old_mtime = datetime(2026, 3, 1, tzinfo=timezone.utc).timestamp() - 86400
-        os.utime(pre_inversion, (old_mtime, old_mtime))
-
-        # Stamp the inversion marker AFTER backdating so the gate fires.
-        marker_ts = _ensure_inversion_marker()
-        assert marker_ts is not None
-        assert old_mtime < marker_ts
-
-        hits = _find_conflict_files(self._nested_config(src), migrate_pre_inversion=True)
-        # Migration renames the file to embed the v0- prefix between the
-        # CONFLICT_INFIX and the timestamp segment.
-        migrated = src / "projects" / "notes.sync-conflict-v0-20260301-100000-devA1234.md"
-        assert migrated.exists()
-        assert not pre_inversion.exists()
-        # Exactly one row, pointing at the migrated path.
-        hit_paths = [h[1] for h in hits]
-        assert hit_paths == [migrated]
-
 
 class TestFindConflictFilesFalsePositiveGuard:
     """Latent bug fix: _find_conflict_files used a substring check that
@@ -1462,26 +1459,22 @@ class TestResolveInteractiveLoop:
     by `mm resolve`. Uses monkeypatch on typer.prompt to simulate user input.
 
     Track 5E (v0.9.2 BREAKING) inverted _apply_conflict: canonical now
-    holds LOCAL bytes; .sync-conflict-* holds REMOTE bytes. The dispatch
-    in _resolve_interactive_loop is dual-mode by FILENAME PREFIX — files
-    with no `v0-` prefix are post-inversion (and (l) unlinks, (r) renames);
-    files with `v0-` prefix are pre-inversion-migrated (and (l) renames,
-    (r) unlinks). Tests below use no-prefix filenames so they cover the
-    post-inversion path; pre-inversion behavior is covered by
-    TestResolveInteractiveLoopPreInversion below.
+    holds LOCAL bytes; .sync-conflict-* holds REMOTE bytes. (l) unlinks the
+    sidecar, (r) renames it over canonical. Leftover pre-v0.9.2 `v0-` copies
+    are warned on and never prompted.
     """
 
     @staticmethod
     def _make_conflict_pair(tmp_path: Path) -> tuple[Path, Path]:
-        """Create a canonical + conflict sidecar pair under post-inversion
-        semantics: canonical = local bytes, sidecar = remote bytes.
+        """Create a canonical + conflict sidecar pair:
+        canonical = local bytes, sidecar = remote bytes.
 
         Returns (canonical, conflict).
         """
         canonical = tmp_path / "user.md"
-        canonical.write_bytes(b"local content")  # post-inversion: canonical = local
+        canonical.write_bytes(b"local content")
         conflict = tmp_path / "user.sync-conflict-20260421-143055-devA1234.md"
-        conflict.write_bytes(b"remote content")  # post-inversion: sidecar = remote
+        conflict.write_bytes(b"remote content")
         return canonical, conflict
 
     @pytest.mark.parametrize(
@@ -1490,6 +1483,8 @@ class TestResolveInteractiveLoop:
             "s",  # explicit (s)kip shares the default-or-skip branch
             "b",
             "both",
+            "c",
+            "f",
             "back",
             "browse",
             "between",
@@ -1497,11 +1492,11 @@ class TestResolveInteractiveLoop:
             # Exact-match dispatch: full words must not prefix-match a key.
             "lookup",  # not (l)ocal
             "retry",  # not (r)emote
-            "cancel",  # not the legacy 'c' rejection
+            "cancel",
         ],
     )
     def test_unknown_input_skips_silently(self, tmp_path, monkeypatch, capsys, choice):
-        """(s)kip, the retired keys and unrecognized words all leave both files."""
+        """(s)kip, retired keys (`b`, `both`, `c`, `f`) and unknown words leave both files."""
         canonical, conflict = self._make_conflict_pair(tmp_path)
         monkeypatch.setattr(typer, "prompt", lambda *a, **kw: choice)
         _resolve_interactive_loop([("s1", conflict, canonical)])
@@ -1527,28 +1522,6 @@ class TestResolveInteractiveLoop:
         _resolve_interactive_loop([("s1", conflict, canonical)])
 
         assert caps == [80]
-
-    @pytest.mark.parametrize("letter", ["c", "f"])
-    def test_old_letters_rejected_loudly(self, tmp_path: Path, monkeypatch, capsys, letter) -> None:
-        """User pipes legacy 'c' or 'f' — error to stderr, typer.Exit(1), no mutation."""
-
-        canonical, conflict = self._make_conflict_pair(tmp_path)
-        monkeypatch.setattr(typer, "prompt", lambda *a, **kw: letter)
-
-        with pytest.raises(typer.Exit) as exc:
-            _resolve_interactive_loop([("s1", conflict, canonical)])
-        assert exc.value.exit_code == 1
-
-        assert canonical.read_bytes() == b"local content"
-        assert conflict.read_bytes() == b"remote content"
-
-        captured = capsys.readouterr()
-        assert captured.err.startswith(
-            "mm: error: input letters 'c' and 'f' are no longer accepted. "
-        )
-        assert "no longer accepted" in captured.err
-        assert "(l)ocal" in captured.err
-        assert "(r)emote" in captured.err
 
     def test_full_word_local_alias_works(self, tmp_path: Path, monkeypatch) -> None:
         """User typing 'local' (the full word) keeps local — same as 'l'."""
@@ -2236,36 +2209,6 @@ class TestResolveLocalMtimeBump:
         assert not conflict.exists()
         assert canonical.stat().st_mtime > peer_mtime_dt.timestamp()
 
-    def test_pre_inversion_local_bumps_canonical_mtime_past_pre_inversion_remote(
-        self, tmp_path: Path, monkeypatch
-    ) -> None:
-        """Pre-inversion (l)ocal: sidecar (holds local bytes) renames onto
-        canonical (held remote bytes). Bump must read peer's mtime from the
-        ORIGINAL canonical before rename, then stamp the new canonical past
-        it. Without the bump, the renamed file inherits the pre-v0.9.2
-        sidecar's mtime (years-old) -- guaranteed older than any peer's,
-        so next pull always re-conflicts."""
-        canonical = tmp_path / "f.md"
-        canonical.write_bytes(b"old remote content")
-        peer_mtime_dt = datetime(2026, 4, 1, 9, 0, tzinfo=timezone.utc)
-        _set_mtime(canonical, peer_mtime_dt)
-
-        # v0- prefix marks pre-inversion: sidecar holds local bytes.
-        conflict = tmp_path / "f.sync-conflict-v0-20250101-120000-devA1234.md"
-        conflict.write_bytes(b"local content")
-        ancient = datetime(2025, 1, 1, 12, 0, tzinfo=timezone.utc)
-        _set_mtime(conflict, ancient)
-
-        monkeypatch.setattr(typer, "prompt", lambda *a, **kw: "l")
-        resolved, failed = _resolve_interactive_loop([("s1", conflict, canonical)])
-
-        assert (resolved, failed) == (1, 0)
-        assert canonical.read_bytes() == b"local content"
-        assert not conflict.exists()
-        # Bumped past peer's mtime AND past the pre-inversion sidecar's mtime.
-        assert canonical.stat().st_mtime > peer_mtime_dt.timestamp()
-        assert canonical.stat().st_mtime > ancient.timestamp()
-
     def test_resolve_local_then_pull_same_peer_skips_instead_of_reconflicting(
         self, tmp_path: Path, monkeypatch
     ) -> None:
@@ -2561,8 +2504,7 @@ class TestResolveLocalMtimeBump:
         monkeypatch.setattr(pullflow, "_download_and_apply", aborting_download_and_apply)
         monkeypatch.setattr(cli_module, "get_backend", lambda c: None)
         monkeypatch.setattr(pullflow, "get_backend", lambda c: None)
-        monkeypatch.setattr(pullflow, "_check_fleet_version_or_refuse", lambda *a, **kw: None)
-        monkeypatch.setattr(resolveflow, "_find_conflict_files", lambda *a, **kw: [])
+        monkeypatch.setattr(pullflow, "_refuse_unreadable_devices", lambda *a, **kw: None)
         monkeypatch.setattr(pullflow, "collect_tombstones", lambda *a, **kw: {})
 
         with pytest.raises(typer.Abort):
@@ -2661,8 +2603,7 @@ class TestResolveLocalMtimeBump:
         monkeypatch.setattr(pullflow, "_download_and_apply", keep_local_download_and_apply)
         monkeypatch.setattr(cli_module, "get_backend", lambda c: None)
         monkeypatch.setattr(pullflow, "get_backend", lambda c: None)
-        monkeypatch.setattr(pullflow, "_check_fleet_version_or_refuse", lambda *a, **kw: None)
-        monkeypatch.setattr(resolveflow, "_find_conflict_files", lambda *a, **kw: [])
+        monkeypatch.setattr(pullflow, "_refuse_unreadable_devices", lambda *a, **kw: None)
         monkeypatch.setattr(pullflow, "collect_tombstones", lambda *a, **kw: {})
         monkeypatch.setattr(core, "_cleanup_conflict_copies", lambda *a, **kw: None)
 
@@ -3016,31 +2957,25 @@ class TestSuppressMergeWithoutLineStructure:
 
 
 class TestPromoteHelpers:
-    """Component 2: _promote_target_path (per-mode naming + collision) and
+    """Component 2: _promote_target_path (naming + collision) and
     _promote_conflict_file (os.link no-clobber)."""
 
     _NOW = datetime(2026, 5, 14, 21, 40, 20, tzinfo=timezone.utc)
 
-    def test_post_inversion_name_is_from_peer(self, tmp_path: Path) -> None:
+    def test_promoted_name_is_from_peer(self, tmp_path: Path) -> None:
         canonical = tmp_path / "report.md"
-        target = _promote_target_path(canonical, False, "devA1234", now=self._NOW)
+        target = _promote_target_path(canonical, "devA1234", now=self._NOW)
         assert target.name == "report.from-devA1234-20260514-214020.md"
-
-    def test_pre_inversion_name_is_local(self, tmp_path: Path) -> None:
-        canonical = tmp_path / "report.md"
-        target = _promote_target_path(canonical, True, "devA1234", now=self._NOW)
-        assert target.name == "report.local-20260514-214020.md"
-        assert "from-" not in target.name, "pre-inversion sidecar holds LOCAL bytes"
 
     def test_none_peer_short_falls_back_to_unknown(self, tmp_path: Path) -> None:
         canonical = tmp_path / "report.md"
-        target = _promote_target_path(canonical, False, None, now=self._NOW)
+        target = _promote_target_path(canonical, None, now=self._NOW)
         assert target.name == "report.from-unknown-20260514-214020.md"
 
     def test_collision_appends_hex(self, tmp_path: Path) -> None:
         canonical = tmp_path / "report.md"
         (tmp_path / "report.from-devA1234-20260514-214020.md").write_bytes(b"x")
-        target = _promote_target_path(canonical, False, "devA1234", now=self._NOW)
+        target = _promote_target_path(canonical, "devA1234", now=self._NOW)
         assert target.name != "report.from-devA1234-20260514-214020.md"
         assert target.name.startswith("report.from-devA1234-20260514-214020-")
         assert target.suffix == ".md"
@@ -3092,22 +3027,6 @@ class TestResolvePromote:
         assert promoted[0].name.startswith("report.from-devA1234-")
         assert promoted[0].suffix == ".md"
         assert promoted[0].read_bytes() == b"remote report\n"
-
-    def test_promote_pre_inversion_names_local(self, tmp_path: Path, monkeypatch) -> None:
-        # v0- sidecar: pre-inversion -- canonical = remote, sidecar = LOCAL.
-        canonical = tmp_path / "report.md"
-        canonical.write_bytes(b"remote report\n")
-        conflict = tmp_path / "report.sync-conflict-v0-20260101-100000-devA1234.md"
-        conflict.write_bytes(b"my local report\n")
-        monkeypatch.setattr(typer, "prompt", lambda *a, **kw: "p")
-        resolved, failed = _resolve_interactive_loop([("s1", conflict, canonical)])
-        assert (resolved, failed) == (1, 0)
-        promoted = list(tmp_path.glob("report.local-*"))
-        assert len(promoted) == 1
-        assert "from-" not in promoted[0].name
-        assert promoted[0].read_bytes() == b"my local report\n"
-        assert canonical.read_bytes() == b"remote report\n"
-        assert not conflict.exists()
 
     def test_promote_link_oserror_counts_failed(self, tmp_path: Path, monkeypatch) -> None:
         canonical, conflict = self._post_inversion_pair(tmp_path)
@@ -3340,55 +3259,20 @@ class TestResolvePromote:
             f"so the local half of keep-both propagates across the fleet"
         )
 
-    def test_promote_pre_inversion_no_mtime_bump(self, tmp_path: Path, monkeypatch) -> None:
-        """Pre-inversion (p)romote leaves canonical's mtime alone: canonical
-        holds peer's bytes (intentionally kept), the sidecar held local bytes
-        (now promoted to its own filename). Bumping canonical would lie about
-        when peer's bytes arrived.
-        """
-        canonical = tmp_path / "report.md"
-        canonical.write_bytes(b"remote report\n")
-        conflict = tmp_path / "report.sync-conflict-v0-20260101-100000-devA1234.md"
-        conflict.write_bytes(b"my local report\n")
-        peer_mtime = time.time() - 300  # 5m ago
-        os.utime(canonical, (peer_mtime, peer_mtime))
-        monkeypatch.setattr(typer, "prompt", lambda *a, **kw: "p")
-        _resolve_interactive_loop([("s1", conflict, canonical)])
-        after = canonical.stat().st_mtime
-        assert abs(after - peer_mtime) < 1.0, (
-            f"pre-inversion canonical mtime must NOT be bumped (was {peer_mtime}, "
-            f"now {after}) -- canonical holds peer's bytes intentionally"
-        )
-
 
 class TestResolveNewerShortcut:
     """`(n)ewer` at the mm resolve prompt keeps whichever side has the greater
-    mtime by remapping to the existing (l)/(r) dispatch. Verified through the
-    dispatch (resulting file state), not just the rendered option line --
-    a happy-path-only test would miss an inversion data-loss bug (Codex eng
-    review #5/#6/#8). All four mapping cases are covered.
+    mtime by remapping to the existing (l)/(r) dispatch.
     """
 
     @staticmethod
     def _post_inversion_pair(tmp_path: Path, local_mtime: float, remote_mtime: float):
-        # post-inversion: canonical = local bytes, sidecar = remote bytes.
         canonical = tmp_path / "user.md"
         canonical.write_bytes(b"local content")
         conflict = tmp_path / "user.sync-conflict-20260421-143055-devA1234.md"
         conflict.write_bytes(b"remote content")
         os.utime(canonical, (local_mtime, local_mtime))
         os.utime(conflict, (remote_mtime, remote_mtime))
-        return canonical, conflict
-
-    @staticmethod
-    def _pre_inversion_pair(tmp_path: Path, local_mtime: float, remote_mtime: float):
-        # pre-inversion (v0-): canonical = remote bytes, sidecar = local bytes.
-        canonical = tmp_path / "user.md"
-        canonical.write_bytes(b"remote content")
-        conflict = tmp_path / "user.sync-conflict-v0-20260101-100000-devA1234.md"
-        conflict.write_bytes(b"local content")
-        os.utime(conflict, (local_mtime, local_mtime))  # local side = sidecar
-        os.utime(canonical, (remote_mtime, remote_mtime))  # remote side = canonical
         return canonical, conflict
 
     def test_post_inversion_remote_newer_keeps_remote(self, tmp_path: Path, monkeypatch) -> None:
@@ -3405,22 +3289,6 @@ class TestResolveNewerShortcut:
         _resolve_interactive_loop([("s1", conflict, canonical)])
         # newer == local → same as (l): canonical kept, sidecar unlinked.
         assert canonical.read_bytes() == b"local content"
-        assert not conflict.exists()
-
-    def test_pre_inversion_local_newer_promotes_sidecar(self, tmp_path: Path, monkeypatch) -> None:
-        canonical, conflict = self._pre_inversion_pair(tmp_path, 300.0, 100.0)
-        monkeypatch.setattr(typer, "prompt", lambda *a, **kw: "n")
-        _resolve_interactive_loop([("s1", conflict, canonical)])
-        # local newer; pre-inversion (l) promotes the v0- sidecar (local bytes).
-        assert canonical.read_bytes() == b"local content"
-        assert not conflict.exists()
-
-    def test_pre_inversion_remote_newer_keeps_canonical(self, tmp_path: Path, monkeypatch) -> None:
-        canonical, conflict = self._pre_inversion_pair(tmp_path, 100.0, 300.0)
-        monkeypatch.setattr(typer, "prompt", lambda *a, **kw: "n")
-        _resolve_interactive_loop([("s1", conflict, canonical)])
-        # remote newer; pre-inversion (r) drops the local sidecar, canonical stays.
-        assert canonical.read_bytes() == b"remote content"
         assert not conflict.exists()
 
     def test_tie_reprompts_then_skips(self, tmp_path: Path, monkeypatch, capsys) -> None:
@@ -3607,35 +3475,6 @@ class TestResolveMergeGuards:
         assert first_conflict.exists()
         assert second_canonical.read_bytes() == b"one\ntwo\nthree\n"
         assert not second_conflict.exists()
-
-
-class TestMigrationWarningIsSanitized:
-    def test_rename_failure_warning_strips_terminal_escapes(
-        self, tmp_path, monkeypatch, capsys
-    ) -> None:
-        """Peer-controlled sidecar filenames reach stderr through safe_str.
-
-        A sidecar name derives from a peer-supplied manifest rel_path stem, and
-        ``manifest._validate_rel_path`` rejects NUL / absolute / ".." but NOT
-        ESC. Without sanitization this warning hands a peer an OSC-52 clipboard
-        write on the resolving user's terminal.
-        """
-        nasty = tmp_path / "u\x1b]52;c;cGF5bG9hZA==\x07.sync-conflict-20200101-000000-devA1234.md"
-        nasty.write_bytes(b"x")
-
-        def boom(*_a, **_kw):
-            raise OSError("read-only fs")
-
-        monkeypatch.setattr(Path, "rename", boom)
-        out = resolveflow._migrate_pre_inversion_conflict(nasty)
-
-        assert out == nasty, "migration failure leaves the file where it was"
-        captured = capsys.readouterr()
-        assert captured.out == ""
-        assert "\x1b" not in captured.err, "raw ESC reached the terminal"
-        assert captured.err.startswith(
-            "mm: warning: failed to migrate pre-inversion conflict file "
-        )
 
 
 class TestGcFilenameClock:
@@ -4042,45 +3881,6 @@ class TestConflictOwnershipDiscovery:
         by_path = {h[1]: h[2] for h in both}
         assert by_path[a_sidecar] == notes
         assert by_path[b_sidecar] == other
-
-    def test_wrong_owner_is_not_migrated_by_other_include_file(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        from mind_meld.resolveflow import _ensure_inversion_marker
-
-        sidecar_dir = tmp_path / "sidecar"
-        monkeypatch.setattr("mind_meld.sidecar.SIDECAR_DIR", sidecar_dir)
-        src = tmp_path / "gstack"
-        src.mkdir()
-        notes = src / "notes.md"
-        other = src / "notes.sync-conflict-log.md"
-        notes.write_bytes(b"A")
-        other.write_bytes(b"B")
-        a_sidecar = src / "notes.sync-conflict-20260301-100000-devA1234.md"
-        a_sidecar.write_bytes(b"A remote unprefixed")
-        b_sidecar = src / "notes.sync-conflict-log.sync-conflict-20260301-100000-devA1234.md"
-        b_sidecar.write_bytes(b"B remote unprefixed")
-        marker_ts = _ensure_inversion_marker()
-        assert marker_ts is not None
-        migrated = []
-        real_migrate = resolveflow._migrate_pre_inversion_conflict
-
-        def spy_migrate(path: Path) -> Path:
-            migrated.append(path)
-            return real_migrate(path)
-
-        monkeypatch.setattr(resolveflow, "_migrate_pre_inversion_conflict", spy_migrate)
-        hits = _find_conflict_files(
-            self._config(src, ["notes.md"]),
-            migrate_pre_inversion=True,
-        )
-        assert b_sidecar.exists()
-        assert "v0-" not in b_sidecar.name
-        assert all(p != b_sidecar for p in migrated)
-        a_migrated = src / "notes.sync-conflict-v0-20260301-100000-devA1234.md"
-        assert a_migrated.exists()
-        assert [h[1] for h in hits] == [a_migrated]
-        assert not a_sidecar.exists()
 
     def test_include_files_owned_stat_error_skips_without_abort(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
@@ -5193,37 +4993,32 @@ class TestSharedStyleResolveAndConflictsOutput:
         # 2. canonical is None -> (d)elete
         orphan_d = tmp_path / "orphan[d].sync-conflict-20260421-143055-v1-devA1234.md"
         orphan_d.write_bytes(b"orphan d\n")
-        # 3. pre-inversion (l)ocal -> kept local; promoted
-        pre_l_canon = tmp_path / "pre[l].md"
-        pre_l_canon.write_bytes(b"remote\n")
-        pre_l_sidecar = tmp_path / "pre[l].sync-conflict-v0-20260101-100000-devA1234.md"
-        pre_l_sidecar.write_bytes(b"local\n")
-        # 4. post-inversion (l)ocal -> kept local; discarded remote
+        # 3. leftover pre-v0.9.2 v0- copy -> warning only, never prompted or mutated
+        leftover_canon = tmp_path / "pre[l].md"
+        leftover_canon.write_bytes(b"remote\n")
+        leftover_sidecar = tmp_path / "pre[l].sync-conflict-v0-20260101-100000-devA1234.md"
+        leftover_sidecar.write_bytes(b"local\n")
+        # 4. (l)ocal -> kept local; discarded remote
         post_l_canon = tmp_path / "post[l].md"
         post_l_canon.write_bytes(b"local\n")
         post_l_sidecar = tmp_path / "post[l].sync-conflict-20260421-143055-v1-devA1234.md"
         post_l_sidecar.write_bytes(b"remote\n")
-        # 5. pre-inversion (r)emote -> kept remote; discarded local
-        pre_r_canon = tmp_path / "pre[r].md"
-        pre_r_canon.write_bytes(b"remote\n")
-        pre_r_sidecar = tmp_path / "pre[r].sync-conflict-v0-20260101-100000-devA1234.md"
-        pre_r_sidecar.write_bytes(b"local\n")
-        # 6. post-inversion (r)emote -> kept remote; promoted
+        # 5. (r)emote -> kept remote; promoted
         post_r_canon = tmp_path / "post[r].md"
         post_r_canon.write_bytes(b"local\n")
         post_r_sidecar = tmp_path / "post[r].sync-conflict-20260421-143055-v1-devA1234.md"
         post_r_sidecar.write_bytes(b"remote\n")
-        # 7. clean (m)erge
+        # 6. clean (m)erge
         clean_canon = tmp_path / "clean[m].md"
         clean_canon.write_bytes(b"line1\nline2\n")
         clean_sidecar = tmp_path / "clean[m].sync-conflict-20260421-143055-v1-devA1234.md"
         clean_sidecar.write_bytes(b"line1\nline2\nline3\n")
-        # 8. marker (m)erge
+        # 7. marker (m)erge
         marker_canon = tmp_path / "marker[m].md"
         marker_canon.write_bytes(b"shared\nmine\n")
         marker_sidecar = tmp_path / "marker[m].sync-conflict-20260421-143055-v1-devA1234.md"
         marker_sidecar.write_bytes(b"shared\ntheirs\n")
-        # 9. (p)romote with canonical present
+        # 8. (p)romote with canonical present
         prom_canon = tmp_path / "prom[p].md"
         prom_canon.write_bytes(b"local\n")
         prom_sidecar = tmp_path / "prom[p].sync-conflict-20260421-143055-v1-devA1234.md"
@@ -5232,24 +5027,25 @@ class TestSharedStyleResolveAndConflictsOutput:
         hits = [
             ("s1", orphan_p, None),
             ("s1", orphan_d, None),
-            ("s1", pre_l_sidecar, pre_l_canon),
+            ("s1", leftover_sidecar, leftover_canon),
             ("s1", post_l_sidecar, post_l_canon),
-            ("s1", pre_r_sidecar, pre_r_canon),
             ("s1", post_r_sidecar, post_r_canon),
             ("s1", clean_sidecar, clean_canon),
             ("s1", marker_sidecar, marker_canon),
             ("s1", prom_sidecar, prom_canon),
         ]
-        answers = iter(["p", "d", "l", "l", "r", "r", "m", "m", "p"])
+        answers = iter(["p", "d", "l", "r", "m", "m", "p"])
         monkeypatch.setattr(typer, "prompt", lambda *a, **kw: next(answers))
 
         resolved, failed = resolveflow._resolve_interactive_loop(hits)
-        assert (resolved, failed) == (9, 0)
+        assert (resolved, failed) == (7, 0)
+        assert leftover_sidecar.read_bytes() == b"local\n"
+        assert leftover_canon.read_bytes() == b"remote\n"
 
         resolve_lines = [
             line for line in buf.getvalue().splitlines() if line.startswith("Resolve:")
         ]
-        assert len(resolve_lines) == 10
+        assert len(resolve_lines) == 8
         assert resolve_lines[0] == (
             "Resolve: promoted orphan[p].sync-conflict-20260421-143055-v1-devA1234.md "
             "-> orphan[p].md."
@@ -5259,35 +5055,31 @@ class TestSharedStyleResolveAndConflictsOutput:
             == "Resolve: deleted orphan[d].sync-conflict-20260421-143055-v1-devA1234.md."
         )
         assert resolve_lines[2] == (
-            "Resolve: kept local; promoted "
-            "pre[l].sync-conflict-v0-20260101-100000-devA1234.md -> pre[l].md."
-        )
-        assert resolve_lines[3] == (
             "Resolve: kept local; discarded remote "
             "post[l].sync-conflict-20260421-143055-v1-devA1234.md."
         )
-        assert resolve_lines[4] == (
-            "Resolve: kept remote; discarded local "
-            "pre[r].sync-conflict-v0-20260101-100000-devA1234.md."
-        )
-        assert resolve_lines[5] == (
+        assert resolve_lines[3] == (
             "Resolve: kept remote; promoted "
             "post[r].sync-conflict-20260421-143055-v1-devA1234.md -> post[r].md."
         )
-        assert resolve_lines[6] == "Resolve: merged clean[m].md (clean LCS merge)."
+        assert resolve_lines[4] == "Resolve: merged clean[m].md (clean LCS merge)."
         assert (
-            resolve_lines[7]
+            resolve_lines[5]
             == "Resolve: merged marker[m].md (contains 1 <<<<<<< region; resolve in editor)."
         )
-        assert resolve_lines[8].startswith(
+        assert resolve_lines[6].startswith(
             "Resolve: promoted prom[p].sync-conflict-20260421-143055-v1-devA1234.md "
             "-> prom[p].from-devA1234-"
         )
-        assert resolve_lines[8].endswith(".md.")
-        assert resolve_lines[9] == "Resolve: resolved 9 of 9."
+        assert resolve_lines[6].endswith(".md.")
+        assert resolve_lines[7] == "Resolve: resolved 7 of 7."
         for line in resolve_lines:
             assert "\x1b" not in line
-        assert err_buf.getvalue() == ""
+        err_lines = err_buf.getvalue().splitlines()
+        assert len(err_lines) == 1
+        assert err_lines[0].startswith("mm: warning: ")
+        assert leftover_sidecar.name in err_lines[0]
+        assert leftover_canon.name in err_lines[0]
 
     def test_resolve_error_and_warning_lines_use_shared_stderr_helpers(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
@@ -5297,16 +5089,7 @@ class TestSharedStyleResolveAndConflictsOutput:
         orphan_p.write_bytes(b"op\n")
         orphan_d = tmp_path / "od.sync-conflict-20260421-143055-v1-devA1234.md"
         orphan_d.write_bytes(b"od\n")
-        # 2. pre-inversion (l)ocal rename OSError and (r)emote unlink OSError
-        pre_l_canon = tmp_path / "prel.md"
-        pre_l_canon.write_bytes(b"r\n")
-        pre_l_sc = tmp_path / "prel.sync-conflict-v0-20260101-100000-devA1234.md"
-        pre_l_sc.write_bytes(b"l\n")
-        pre_r_canon = tmp_path / "prer.md"
-        pre_r_canon.write_bytes(b"r\n")
-        pre_r_sc = tmp_path / "prer.sync-conflict-v0-20260101-100000-devA1234.md"
-        pre_r_sc.write_bytes(b"l\n")
-        # 3. post-inversion (l)ocal unlink OSError and (r)emote rename OSError
+        # 2. (l)ocal unlink OSError and (r)emote rename OSError
         post_l_canon = tmp_path / "postl.md"
         post_l_canon.write_bytes(b"l\n")
         post_l_sc = tmp_path / "postl.sync-conflict-20260421-143055-v1-devA1234.md"
@@ -5315,12 +5098,12 @@ class TestSharedStyleResolveAndConflictsOutput:
         post_r_canon.write_bytes(b"l\n")
         post_r_sc = tmp_path / "postr.sync-conflict-20260421-143055-v1-devA1234.md"
         post_r_sc.write_bytes(b"r\n")
-        # 4. merge write failure
+        # 3. merge write failure
         m_canon = tmp_path / "mw.md"
         m_canon.write_bytes(b"a\nb\n")
         m_sc = tmp_path / "mw.sync-conflict-20260421-143055-v1-devA1234.md"
         m_sc.write_bytes(b"a\nb\nc\n")
-        # 5. promote OSError when canonical exists
+        # 4. promote OSError when canonical exists
         pr_canon = tmp_path / "pr.md"
         pr_canon.write_bytes(b"a\n")
         pr_sc = tmp_path / "pr.sync-conflict-20260421-143055-v1-devA1234.md"
@@ -5345,33 +5128,29 @@ class TestSharedStyleResolveAndConflictsOutput:
             "_promote_conflict_file",
             lambda *a, **kw: (_ for _ in ()).throw(OSError("p-err")),
         )
-        answers = iter(["p", "d", "l", "r", "l", "r", "m", "p"])
+        answers = iter(["p", "d", "l", "r", "m", "p"])
         monkeypatch.setattr(typer, "prompt", lambda *a, **kw: next(answers))
 
         resolved, failed = resolveflow._resolve_interactive_loop(
             [
                 ("s1", orphan_p, None),
                 ("s1", orphan_d, None),
-                ("s1", pre_l_sc, pre_l_canon),
-                ("s1", pre_r_sc, pre_r_canon),
                 ("s1", post_l_sc, post_l_canon),
                 ("s1", post_r_sc, post_r_canon),
                 ("s1", m_sc, m_canon),
                 ("s1", pr_sc, pr_canon),
             ]
         )
-        assert (resolved, failed) == (0, 8)
+        assert (resolved, failed) == (0, 6)
         err = capsys.readouterr().err
         expected_errors = [
             f"mm: error: promote failed: {orphan_p.name} \u2014 l-err",
             f"mm: error: delete failed: {orphan_d.name} \u2014 u-err",
-            f"mm: error: rename failed: {pre_l_sc.name} \u2014 r-err",
-            f"mm: error: delete failed: {pre_r_sc.name} \u2014 u-err",
             f"mm: error: delete failed: {post_l_sc.name} \u2014 u-err",
             f"mm: error: rename failed: {post_r_sc.name} \u2014 r-err",
             f"mm: error: merge write failed: {m_canon.name} \u2014 w-err",
             f"mm: error: promote failed: {pr_sc.name} \u2014 p-err",
-            "mm: error: Resolved 0 of 8; 8 failed.\nRun: mm resolve",
+            "mm: error: Resolved 0 of 6; 6 failed.\nRun: mm resolve",
         ]
         for expected in expected_errors:
             assert expected in err
@@ -5487,34 +5266,20 @@ class TestResolveOutputFailureAfterMutation:
             {"s1": {"name": "s1", "path": str(tmp_path), "type": "generic"}},
         )
 
-    @pytest.mark.parametrize(
-        ("is_pre_inversion", "choice"),
-        [
-            pytest.param(True, "l", id="pre-l"),
-            pytest.param(False, "l", id="post-l"),
-            pytest.param(True, "r", id="pre-r"),
-            pytest.param(False, "r", id="post-r"),
-        ],
-    )
+    @pytest.mark.parametrize("choice", ["l", "r"])
     @pytest.mark.parametrize("exc_factory", _RESOLVE_OUTPUT_ERRORS)
     def test_local_and_remote_choices_stay_counted_and_settled_after_output_oserror(
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture[str],
-        is_pre_inversion: bool,
         choice: str,
         exc_factory: object,
     ) -> None:
         canonical = tmp_path / "note.md"
-        if is_pre_inversion:
-            sidecar = tmp_path / "note.sync-conflict-v0-20260101-100000-devA1234.md"
-            canonical.write_bytes(b"remote bytes\n")
-            sidecar.write_bytes(b"local bytes\n")
-        else:
-            sidecar = tmp_path / "note.sync-conflict-20260421-143055-v1-devA1234.md"
-            canonical.write_bytes(b"local bytes\n")
-            sidecar.write_bytes(b"remote bytes\n")
+        sidecar = tmp_path / "note.sync-conflict-20260421-143055-v1-devA1234.md"
+        canonical.write_bytes(b"local bytes\n")
+        sidecar.write_bytes(b"remote bytes\n")
 
         self._install_outcome_print_failure(monkeypatch, exc_factory)
         monkeypatch.setattr(typer, "prompt", lambda *a, **kw: choice)
@@ -5769,27 +5534,18 @@ class TestResolveOutputFailureAfterMutation:
 class TestResolveRecheckBeforeWrite155A:
     @staticmethod
     def _setup_pair(
-        tmp_path: Path, *, is_pre_inversion: bool
+        tmp_path: Path,
     ) -> tuple[Path, Path, bytes, bytes, list[dict[str, str]], dict[str, dict]]:
         canonical = tmp_path / "note.md"
-        if is_pre_inversion:
-            sidecar = tmp_path / "note.sync-conflict-v0-20260101-100000-devA1234.md"
-            canonical_orig = b"a\nb\nc\n"
-            sidecar_orig = b"a\nb\n"
-        else:
-            sidecar = tmp_path / "note.sync-conflict-20260421-143055-v1-devA1234.md"
-            canonical_orig = b"a\nb\n"
-            sidecar_orig = b"a\nb\nc\n"
+        sidecar = tmp_path / "note.sync-conflict-20260421-143055-v1-devA1234.md"
+        canonical_orig = b"a\nb\n"
+        sidecar_orig = b"a\nb\nc\n"
         canonical.write_bytes(canonical_orig)
         sidecar.write_bytes(sidecar_orig)
         devices = [{"device_id": "devA1234", "device_name": "Peer"}]
         sources_by_name = {"s1": {"name": "s1", "path": str(tmp_path), "type": "generic"}}
         return canonical, sidecar, canonical_orig, sidecar_orig, devices, sources_by_name
 
-    @pytest.mark.parametrize(
-        "is_pre_inversion",
-        [pytest.param(True, id="pre"), pytest.param(False, id="post")],
-    )
     @pytest.mark.parametrize("choice", ["l", "r", "m"])
     @pytest.mark.parametrize("edited_side", ["canonical", "copy"])
     @pytest.mark.parametrize("edit_kind", ["write_different_len", "replace_same_len"])
@@ -5798,13 +5554,12 @@ class TestResolveRecheckBeforeWrite155A:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture[str],
-        is_pre_inversion: bool,
         choice: str,
         edited_side: str,
         edit_kind: str,
     ) -> None:
         canonical, sidecar, canonical_orig, sidecar_orig, devices, sources_by_name = (
-            self._setup_pair(tmp_path, is_pre_inversion=is_pre_inversion)
+            self._setup_pair(tmp_path)
         )
         target_path = canonical if edited_side == "canonical" else sidecar
         other_path = sidecar if edited_side == "canonical" else canonical
@@ -5849,10 +5604,6 @@ class TestResolveRecheckBeforeWrite155A:
         assert ledger_err is None
         assert ledger.base("devA1234", "s1", "note.md") is None
 
-    @pytest.mark.parametrize(
-        "is_pre_inversion",
-        [pytest.param(True, id="pre"), pytest.param(False, id="post")],
-    )
     @pytest.mark.parametrize("choice", ["l", "r", "m"])
     @pytest.mark.parametrize("removed_side", ["canonical", "copy"])
     def test_removal_while_prompt_waits_counts_as_changed_and_failed(
@@ -5860,12 +5611,11 @@ class TestResolveRecheckBeforeWrite155A:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture[str],
-        is_pre_inversion: bool,
         choice: str,
         removed_side: str,
     ) -> None:
         canonical, sidecar, canonical_orig, sidecar_orig, devices, sources_by_name = (
-            self._setup_pair(tmp_path, is_pre_inversion=is_pre_inversion)
+            self._setup_pair(tmp_path)
         )
         removed_path = canonical if removed_side == "canonical" else sidecar
         surviving_path = sidecar if removed_side == "canonical" else canonical
@@ -5895,3 +5645,252 @@ class TestResolveRecheckBeforeWrite155A:
         ledger, ledger_err = core.load_ledger(["devA1234"])
         assert ledger_err is None
         assert ledger.base("devA1234", "s1", "note.md") is None
+
+
+class TestLeftoverPreInversionCopies173A:
+    """Criteria 3, 4, and 8: leftover v0- copies are warned on and left in place."""
+
+    def _setup_cli_env(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        source_dirs: tuple[str, ...] = ("memory",),
+    ):
+        from typer.testing import CliRunner
+
+        from mind_meld import cli, config
+
+        src = tmp_path / "notes"
+        memory = src / "memory"
+        memory.mkdir(parents=True)
+        if "alias" in source_dirs:
+            (src / "alias").symlink_to(memory.name, target_is_directory=True)
+        storage_dir = tmp_path / "storage"
+        storage_dir.mkdir()
+        cfg_path = tmp_path / "config.toml"
+        sources = [
+            {
+                "name": f"notes-{index}",
+                "path": str(src),
+                "type": "generic",
+                "include_dirs": [directory],
+                "include_files": [],
+            }
+            for index, directory in enumerate(source_dirs)
+        ]
+        config.save_config(
+            {
+                "device": {"id": "devself1", "name": "Self"},
+                "storage": {"path": str(storage_dir)},
+                "sync": {
+                    "max_file_size": 52_428_800,
+                    "sources": sources,
+                },
+            },
+            cfg_path,
+        )
+        monkeypatch.setattr("mind_meld.config.CONFIG_PATH", cfg_path)
+        lock_path = tmp_path / "mm.lock"
+        monkeypatch.setattr("mind_meld.config.LOCK_PATH", lock_path)
+        monkeypatch.setattr("mind_meld.lockfile.LOCK_PATH", lock_path)
+        return CliRunner(), cli.app, src / source_dirs[0]
+
+    @pytest.mark.parametrize(
+        "source_dirs", [("memory",), ("memory", "memory"), ("memory", "alias")]
+    )
+    def test_conflicts_and_resolve_cli_warn_on_leftovers_without_prompting(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source_dirs: tuple[str, ...]
+    ) -> None:
+        runner, app, memory = self._setup_cli_env(tmp_path, monkeypatch, source_dirs=source_dirs)
+        orig = memory / "role.md"
+        orig.write_bytes(b"current bytes\n")
+        v0_with_orig = memory / "role.sync-conflict-v0-20260420-120000-devA1234.md"
+        v0_with_orig.write_bytes(b"old local edits\n")
+        v0_missing_orig = memory / "gone.sync-conflict-v0-20260420-120001-devA1234.md"
+        v0_missing_orig.write_bytes(b"orphan old local edits\n")
+
+        monkeypatch.setattr(
+            typer, "prompt", lambda *a, **kw: pytest.fail("must not prompt for leftover v0- copies")
+        )
+
+        # mm conflicts: one warning line per leftover, no table / no Run: mm resolve, exit 0.
+        conflicts_res = runner.invoke(app, ["conflicts"])
+        assert conflicts_res.exit_code == 0, (conflicts_res.stdout, conflicts_res.stderr)
+        assert "Run: mm resolve" not in conflicts_res.stdout
+        assert "Mode" not in conflicts_res.stdout
+        err_lines = [line for line in conflicts_res.stderr.splitlines() if line]
+        assert len(err_lines) == 2
+        assert all(line.startswith("mm: warning: ") for line in err_lines)
+        assert any(v0_with_orig.name in line and orig.name in line for line in err_lines)
+        assert any(v0_missing_orig.name in line and "missing" in line for line in err_lines)
+
+        # mm resolve: same warning lines, no prompt, no mutation, exit 0.
+        resolve_res = runner.invoke(app, ["resolve"])
+        assert resolve_res.exit_code == 0, (resolve_res.stdout, resolve_res.stderr)
+        res_err_lines = [line for line in resolve_res.stderr.splitlines() if line]
+        assert len(res_err_lines) == 2
+        assert all(line.startswith("mm: warning: ") for line in res_err_lines)
+
+        # mm resolve <path> targeting one leftover also warns and exits 0.
+        single_res = runner.invoke(app, ["resolve", str(v0_with_orig)])
+        assert single_res.exit_code == 0, (single_res.stdout, single_res.stderr)
+        single_err = [line for line in single_res.stderr.splitlines() if line]
+        assert len(single_err) == 1
+        assert single_err[0].startswith("mm: warning: ")
+        assert v0_with_orig.name in single_err[0]
+
+        # Neither leftover nor original was renamed, deleted, or modified.
+        assert orig.read_bytes() == b"current bytes\n"
+        assert v0_with_orig.read_bytes() == b"old local edits\n"
+        assert v0_missing_orig.read_bytes() == b"orphan old local edits\n"
+
+    @pytest.mark.parametrize("command", ["conflicts", "resolve"])
+    def test_leftover_warning_preserves_edits_when_original_links_to_copy(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
+    ) -> None:
+        runner, app, memory = self._setup_cli_env(tmp_path, monkeypatch)
+        copy = memory / "role.sync-conflict-v0-20260420-120000-devA1234.md"
+        copy.write_bytes(b"old local edits\n")
+        original = memory / "role.md"
+        original.symlink_to(copy.name)
+        monkeypatch.setattr(
+            typer, "prompt", lambda *a, **kw: pytest.fail("must not prompt for leftover v0- copies")
+        )
+
+        result = runner.invoke(app, [command])
+
+        assert result.exit_code == 0, result.output
+        warning = result.stderr.splitlines()
+        assert len(warning) == 1
+        assert "separate regular file" in warning[0]
+        assert "replace the link with a regular file" in warning[0]
+        assert original.readlink() == Path(copy.name)
+        assert copy.read_bytes() == b"old local edits\n"
+
+    @pytest.mark.parametrize("source_dir", ["memory", "alias"])
+    def test_resolve_targets_a_leftover_symlink_by_its_listed_name(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source_dir: str
+    ) -> None:
+        runner, app, memory = self._setup_cli_env(tmp_path, monkeypatch, source_dirs=(source_dir,))
+        target = memory / "saved-edits.md"
+        target.write_bytes(b"saved edits\n")
+        copy = memory / "gone.sync-conflict-v0-20260420-120000-devA1234.md"
+        copy.symlink_to(target.name)
+        monkeypatch.setattr(
+            typer, "prompt", lambda *a, **kw: pytest.fail("must not prompt for leftover v0- copies")
+        )
+
+        result = runner.invoke(app, ["resolve", str(copy)])
+
+        assert result.exit_code == 0, result.output
+        warning = result.stderr.splitlines()
+        assert len(warning) == 1
+        assert warning[0].startswith("mm: warning: ")
+        assert copy.name in warning[0]
+        assert copy.readlink() == Path(target.name)
+        assert target.read_bytes() == b"saved edits\n"
+
+    def test_unlisted_leftover_symlink_does_not_select_an_ordinary_conflict(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        runner, app, memory = self._setup_cli_env(tmp_path, monkeypatch)
+        original = memory / "role.md"
+        original.write_bytes(b"current local bytes\n")
+        copy = memory / "role.sync-conflict-20260420-120000-v1-devA1234.md"
+        copy.write_bytes(b"ordinary peer copy\n")
+        unlisted = tmp_path / "role.sync-conflict-v0-20260420-120000-devA1234.md"
+        unlisted.symlink_to(copy)
+        monkeypatch.setattr(typer, "prompt", lambda *a, **kw: "s")
+
+        result = runner.invoke(app, ["resolve", str(unlisted)])
+
+        assert result.exit_code == 1, result.output
+        assert "No conflict file matching" in result.stderr
+        assert "Conflict in" not in result.stdout
+        assert original.read_bytes() == b"current local bytes\n"
+        assert copy.read_bytes() == b"ordinary peer copy\n"
+        assert unlisted.readlink() == copy
+
+    @pytest.mark.parametrize("link_kind", ["hardlink", "symlink"])
+    def test_distinct_leftover_names_warn_even_when_they_share_file_bytes(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, link_kind: str
+    ) -> None:
+        runner, app, memory = self._setup_cli_env(tmp_path, monkeypatch)
+        first = memory / "first.sync-conflict-v0-20260420-120000-devA1234.md"
+        second = memory / "second.sync-conflict-v0-20260420-120000-devA1234.md"
+        first.write_bytes(b"old local edits\n")
+        if link_kind == "hardlink":
+            second.hardlink_to(first)
+        else:
+            second.symlink_to(first.name)
+        monkeypatch.setattr(
+            typer, "prompt", lambda *a, **kw: pytest.fail("must not prompt for leftover v0- copies")
+        )
+
+        for command in ("conflicts", "resolve"):
+            result = runner.invoke(app, [command])
+            assert result.exit_code == 0, result.output
+            warnings = result.stderr.splitlines()
+            assert len(warnings) == 2
+            for copy in (first, second):
+                assert sum(copy.name in line for line in warnings) == 1
+
+        for copy in (first, second):
+            result = runner.invoke(app, ["resolve", str(copy)])
+            assert result.exit_code == 0, result.output
+            warning = result.stderr.splitlines()
+            assert len(warning) == 1 and copy.name in warning[0]
+            assert copy.read_bytes() == b"old local edits\n"
+        assert first.samefile(second)
+
+    def test_rerun_after_failed_promote_never_shows_pre_inversion_labels_for_v0_copy(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """Criterion 4 (wi-ac59dd): a leftover v0- copy alongside a canonical file
+        created by another writer emits only the leftover warning, never prompts,
+        never renders pre-inversion labels or preface, and mutates neither file."""
+        canonical = tmp_path / "report.md"
+        canonical.write_bytes(b"created by another writer\n")
+        v0_copy = tmp_path / "report.sync-conflict-v0-20260420-120000-devA1234.md"
+        v0_copy.write_bytes(b"old local edits\n")
+
+        monkeypatch.setattr(
+            typer, "prompt", lambda *a, **kw: pytest.fail("must not prompt for leftover v0- copy")
+        )
+        resolved, failed = resolveflow._resolve_interactive_loop([("s1", v0_copy, canonical)])
+        assert (resolved, failed) == (0, 0)
+        captured = capsys.readouterr()
+        assert "remote (" not in captured.out
+        assert "local  (" not in captured.out
+        assert "pre-v0.9.2 conflict file holds your LOCAL edits" not in captured.out
+        assert captured.err.startswith("mm: warning: ")
+        assert v0_copy.name in captured.err
+        assert canonical.read_bytes() == b"created by another writer\n"
+        assert v0_copy.read_bytes() == b"old local edits\n"
+
+    def test_rerun_after_failed_v1_promote_labels_new_canonical_local_and_copy_remote(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """Criterion 4 counterpart: after a failed no-base promote of a -v1- copy
+        because another writer created the canonical file, a rerun labels the new
+        canonical file `local` and the copy `remote`."""
+        canonical = tmp_path / "report.md"
+        v1_copy = tmp_path / "report.sync-conflict-20260421-143055-v1-devA1234.md"
+        v1_copy.write_bytes(b"peer version\n")
+
+        def prompt_then_race(*_a, **_kw) -> str:
+            canonical.write_bytes(b"created by another writer\n")
+            return "p"
+
+        monkeypatch.setattr(typer, "prompt", prompt_then_race)
+        resolved, failed = resolveflow._resolve_interactive_loop([("s1", v1_copy, None)])
+        assert (resolved, failed) == (0, 1)
+        capsys.readouterr()
+
+        monkeypatch.setattr(typer, "prompt", lambda *a, **kw: "s")
+        resolved2, failed2 = resolveflow._resolve_interactive_loop([("s1", v1_copy, canonical)])
+        assert (resolved2, failed2) == (0, 0)
+        out = capsys.readouterr().out
+        assert f"local  ({canonical.name})" in out
+        assert f"remote ({v1_copy.name})" in out

@@ -494,12 +494,13 @@ def _gc_old_conflict_files(
                 )
             continue
         if is_pre_inversion_conflict_filename(cpath.name):
-            # v0- sidecar holds the user's local bytes and may be the
-            # only remaining copy. Canonical-missing is the promote-later
-            # case, not an orphan.
+            # Leftover pre-v0.9.2 v0- copy holds this machine's older edits;
+            # mm leaves it in place for manual handling.
             kept += 1
             if verbose:
-                console.print(f"  [dim]pre-inversion sidecar, not reaping:[/dim] {safe_str(cpath)}")
+                console.print(
+                    f"  [dim]pre-v0.9.2 conflict copy, not reaping:[/dim] {safe_str(cpath)}"
+                )
             continue
         if created >= cutoff:
             continue

@@ -959,10 +959,9 @@ class TestLcsMerge:
 
     def test_marker_label_first_arg_is_local(self):
         """Pin the marker convention: FIRST arg's bytes appear under
-        '<<<<<<< local', SECOND under '>>>>>>> remote'. Load-bearing for
-        the inversion-aware arg swap at cli.py:5926 -- if a refactor
-        flips the order, markers would say 'local' but bytes are remote.
-        Pinned per pre-ship reviewer INFO #4."""
+        '<<<<<<< local', SECOND under '>>>>>>> remote'. If a refactor flips
+        the argument order, markers would say 'local' while holding remote
+        bytes."""
         a = b"shared\nA_VARIANT\nshared\n"
         b = b"shared\nB_VARIANT\nshared\n"
         merged_ab, c_ab = lcs_merge(a, b)

@@ -1448,7 +1448,6 @@ def _raw_writer_case(writer, base, monkeypatch, tmp_path, exists=False):
         devices,
         initflow,
         lockfile,
-        resolveflow,
         seen_sources,
         sidecar,
         statedb,
@@ -1491,7 +1490,6 @@ def _raw_writer_case(writer, base, monkeypatch, tmp_path, exists=False):
         "attemptlog_write": "last-attended-capture.json",
         "mesh_waits_write": "last-mesh.json",
         "init_notices_write": "last-init-notices.json",
-        "inversion_marker": "inversion-installed-at",
         # Track 91A: the scan-root anchor and the recovery-copy writers.
         "anchor_write": "scan/.mind-meld-anchor",
         "copy_dirs": "deleted/20260101-000000-abcd",
@@ -1586,8 +1584,6 @@ def _raw_writer_case(writer, base, monkeypatch, tmp_path, exists=False):
             return attemptlog.write_mesh_waits([])
         if writer == "init_notices_write":
             return attemptlog.write_init_notices([])
-        if writer == "inversion_marker":
-            return resolveflow._ensure_inversion_marker()
         if writer == "anchor_write":
             return manifest.write_anchor(base, "scan", "0123456789abcdef0123456789abcdef")
         if writer == "copy_dirs":
@@ -1661,9 +1657,6 @@ def raw_writer_control(tmp_path, monkeypatch):
         if writer == "local_put_exclusive" and exists:
             with pytest.raises(StorageError, match="already exists"):
                 invoke()
-            assert path.read_bytes() == b"keep"
-        elif writer == "inversion_marker" and exists:
-            assert invoke() is None  # invalid existing marker: native read/parse no-op
             assert path.read_bytes() == b"keep"
         elif writer in ("move_local", "unlink_local") and not exists:
             with pytest.raises(OSError):  # nothing to delete: nothing is written either
@@ -1950,14 +1943,6 @@ def test_init_notices_write_tmp_control(raw_writer_control, raw_writer_exists):
     raw_writer_control("init_notices_write", raw_writer_exists)
 
 
-def test_inversion_marker_refuses_protected_root(raw_writer_refusal):
-    raw_writer_refusal("inversion_marker", False)
-
-
-def test_inversion_marker_tmp_control(raw_writer_control, raw_writer_exists):
-    raw_writer_control("inversion_marker", raw_writer_exists)
-
-
 def test_anchor_write_refuses_protected_root(raw_writer_refusal, raw_writer_exists):
     raw_writer_refusal("anchor_write", raw_writer_exists)
 
@@ -2076,17 +2061,15 @@ def test_fsync_file_and_read_anchor_are_pure_reads(
     assert calls == []
 
 
-def test_seen_sources_read_hit_and_inversion_marker_are_unguarded(
+def test_seen_sources_read_hit_is_unguarded(
     synthetic_account_home, monkeypatch, forbid_fs_mutations
 ):
-    from mind_meld import resolveflow, seen_sources, sidecar
+    from mind_meld import seen_sources
 
     root = synthetic_account_home / ".config/mind-meld"
     root.mkdir(parents=True)
     monkeypatch.setattr(seen_sources, "SEEN_DIR", root)
-    monkeypatch.setattr(sidecar, "SIDECAR_DIR", root)
     seen_sources.seen_path().write_text('["existing"]')
-    resolveflow._inversion_marker_path().write_text("123.0\n")
     monkeypatch.setattr(
         fsutil,
         "refuse_real_state_write_under_pytest",
@@ -2094,7 +2077,6 @@ def test_seen_sources_read_hit_and_inversion_marker_are_unguarded(
     )
     calls = forbid_fs_mutations()
     assert seen_sources.read(["new"]) == {"existing"}
-    assert resolveflow._ensure_inversion_marker() == 123.0
     assert calls == []
 
 

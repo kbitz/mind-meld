@@ -168,8 +168,7 @@ def _is_real_agent_dir_under_pytest(target: Path) -> bool:
 
     Deliberately NOT a suite-wide ``monkeypatch.setenv("HOME", ...)``:
     ``importlib.metadata.version()`` resolves from the HOME-derived user
-    site-packages, so a moved HOME degrades ``__version__`` to ``0.0.0+dev`` and
-    trips ``_check_fleet_version_or_refuse`` in a dozen integration tests.
+    site-packages, so a moved HOME degrades ``__version__`` to ``0.0.0+dev``.
 
     Returns a bool rather than raising. The caller decides, because this runs on
     the ``mm push`` path: an ``AssertionError`` here would abort a real push for

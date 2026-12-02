@@ -144,12 +144,9 @@ def update_last_seen(
     Pull does NOT update it -- a read-only device is correctly shown as
     "never pushed" rather than appearing active via pulls.
 
-    `last_seen_version` (v0.9.2+) records the mm version that performed
-    the last push. Used by Track 5E's strict pull-start fleet-version
-    refusal — without it, a v0.9.2 puller can't tell whether a peer's
-    `.sync-conflict-*` files were produced under pre-inversion or post-
-    inversion semantics. Forward-compatible: older mm reads ignore
-    unknown keys.
+    `last_seen_version` records the mm version that performed the last push
+    (displayed in `mm devices`'s version column). Forward-compatible: older
+    mm reads ignore unknown keys.
 
     Concurrency: read-modify-write is wrapped in `_devices_write_lock()`
     so concurrent autopush + interactive push can't lose interleaved
@@ -170,14 +167,15 @@ def update_last_seen(
 class DeviceInventory:
     """Everything one read of ``devices/`` found (Track 87A).
 
-    A pull reads this once and feeds the fleet-version gate, peer selection,
+    A pull reads this once and feeds the unreadable-record gate, peer selection,
     tombstone collection and the waiting notice from it, so a Syncthing
     replacement between two reads cannot make them disagree.
 
     * ``valid``: entries named ``devices/<id>.json`` whose body is a valid
       device record with that same ``device_id``.
     * ``dropped``: ``(key, reason)`` for key-named entries that are unreadable
-      or shape-invalid. These still refuse the pull (Track 5E).
+      or shape-invalid. These refuse the pull via
+      ``pullflow._refuse_unreadable_devices``.
     * ``vanished``: ids of key-named entries that were listed and then
       disappeared mid-read. Their content has not arrived yet.
     * ``foreign``: keys ignored as not a device: conflict copies, misnamed
