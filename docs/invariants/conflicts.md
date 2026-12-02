@@ -270,7 +270,7 @@ on disk; inline pull returns `keep-both`. No notice or special branch. `back`,
 
 **Honest skip-lifecycle copy.** The `(s)kip` line reads `leave both files on disk; run `mm resolve` later or delete manually` — explicit that the next pull does NOT re-prompt unless remote changes again. That is the current-action wording; it is not an indefinite-history promise. A later pull of *different* bytes from the same peer may replace the managed sidecar after the new copy is published (latest-per-peer). Unchanged peer content is a no-write no-cleanup retry. Promote or copy the sidecar out of managed naming to keep a durable editable document. Codex outside-voice review (T2) caught the misleading prior wording ("decide on the next pull").
 
-**Exact ownership, then publish, then cleanup (Track 48A).** A sidecar belongs to the canonical reconstructed by `manifest._canonical_for_conflict` (final infix, lexical Path equality under the shared parent). Prefix globs are not ownership. Apply and include_files depth-zero discovery reject shape/owner mismatches before `stat`/read/migration. Cleanup unlinks only same-owner/same-peer post-inversion copies whose bytes were successfully read and differ, and only after the replacement write succeeds. Unreadable copies stay. Occupied replacement names are probed with `lstat` (FileNotFoundError means free).
+**Exact ownership, then publish, then cleanup (Track 48A).** A sidecar belongs to the canonical reconstructed by `manifest._canonical_for_conflict` (final infix, lexical Path equality under the shared parent). Prefix globs are not ownership. Apply and include_files depth-zero discovery reject shape/owner mismatches before a file stat or read. Cleanup unlinks only same-owner/same-peer post-inversion copies whose bytes were successfully read and differ, and only after the replacement write succeeds. Unreadable copies stay. Occupied replacement names are probed with `lstat` (FileNotFoundError means free).
 
 **`_canonical_for_conflict` treats empty or invalid original filenames as ownerless.** An infix-at-index-0 name (``.sync-conflict-<ts>-<dev>``) reconstructs to the empty string; trailing-dot shapes can reconstruct to `.` or `..`. These name no canonical file. Return `None` so discovery records no canonical, GC preserves the sidecar, and promotion fails without mutation. Passing an empty name or `.` to `Path.with_name` would raise; accepting `..` would identify a directory. Returning the sidecar itself would make resolve/GC treat the only copy as both sides and delete it.
 
@@ -363,7 +363,14 @@ Pinned by `tests/test_conflict_copy.py::TestResolveLocalMtimeBump` (back-compat 
 ## `_find_conflict_files` tuple-key dedup (load-bearing, v0.9.4 + v0.10.1)
 The function runs two scan strategies that overlap when an `include_files` entry sits inside an `include_dirs` directory: (1) `include_dirs` rglob and (2) depth-0 sibling-glob for `include_files`. Without dedup, a conflict file at e.g. `projects/notes.sync-conflict-...md` is visited twice when a user customizes config with `include_files: ["projects/notes.md"]` AND `include_dirs: ["projects"]` (nested) — duplicate rows in `mm conflicts`, inflated counts in `mm gc --conflicts`, `mm resolve` silent no-op on the second visit. Default config doesn't trigger this (all `include_files` are bare top-level dotfiles), but the dedup is footgun-removal for anyone customizing.
 
-v0.9.4 keyed dedup on `set[tuple[str, Path]]`. v0.10.1 strengthened the key to filesystem identity: `(src_name, st_dev, st_ino)` when stat succeeds, `(src_name, str(path))` fallback when stat fails (race window between glob and dedup — never silently drop a conflict file just because of a transient stat error). Filesystem identity handles the case-mismatched-config-on-APFS hazard (`include_dirs: ["projects"]` AND `include_files: ["Projects/notes.md"]` resolve to the same inode but distinct path strings; bare-string keys would let both through). The `src_name` component still preserves source attribution when two configured sources legitimately reference overlapping subtrees. Pinned in `tests/test_conflict_copy.py::TestFindConflictFilesNestedDedup` (v0.9.4) and `TestFindConflictFilesIdentityDedup` (v0.10.1).
+Discovery keys each hit on `(src_name, identity)` to preserve source attribution.
+Walkable copies use the file's device and inode to collapse case aliases on APFS.
+Leftover `v0-` copies use the parent directory's device and inode plus the entry
+name to preserve separately named links. Both use the path if the identity stat
+fails. `_split_leftover_copies` then deduplicates the warnings across sources by
+the same directory-entry key. `tests/test_conflict_copy.py` covers ordinary scan
+overlap in `TestFindConflictFilesNestedDedup` and leftover warnings in
+`TestLeftoverPreInversionCopies173A`.
 
 ## `(p)romote` canonical-exists + never-default-to-`(m)erge` (load-bearing, v0.12.8)
 
