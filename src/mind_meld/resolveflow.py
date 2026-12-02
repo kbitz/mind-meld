@@ -189,10 +189,10 @@ def _find_conflict_files(
         return st.st_dev, st.st_ino
 
     def _try_add(src_name: str, conflict_path: Path, canonical: Path | None) -> None:
-        key = (src_name, _identity_key(conflict_path))
-        if key in seen:
+        identity = (src_name, _identity_key(conflict_path))
+        if identity in seen:
             return
-        seen.add(key)
+        seen.add(identity)
         hits.append((src_name, conflict_path, canonical))
 
     for src_cfg in _conflict_sources(config):
