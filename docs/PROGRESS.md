@@ -4,6 +4,7 @@
 
 | Version | Released | Headline |
 |---------|----------|----------|
+| 2.0.1 | 2026-12-02 | Version 2.0.1 stops automatic renaming and resolution of conflict copies from before v0.9.2, warns about leftover copies to handle by hand, and accepts peers last pushed by an older mm. |
 | 2.0.0 | 2026-11-28 | Version 2.0.0 syncs agent context over a Syncthing folder across macOS and Arch Linux machines, replacing the 1.x iCloud Drive transport. |
 | 1.12.95 | 2026-11-28 | Version 1.12.95 rewrites the Mind Meld guide as a walkthrough of setup, daily sync, and recovery, archives historical upgrades, and installs missing keyring packages when bootstrap runs on Arch. |
 | 1.12.94 | 2026-11-27 | Version 1.12.94 reports `usage published` from an attended `mm push` only when this device publishes changed usage totals or queued catch-up data. |
