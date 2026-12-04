@@ -2598,13 +2598,15 @@ type `agy-brain` are rejected by `config._validate_sources`.
   deletes nothing on peers.
 - **Toggles, availability, pull and refusals.** `mm enable-source agy-brain` and
   `mm disable-source agy-brain` leave config untouched and point to `agy`. `mm sources` shows
-  `agy-brain` as its own row with its own path, enabled exactly when `agy` is. A missing `brain/`
-  is selected but unavailable (no error on push; pull creates missing conversation folders inside
-  an existing `brain/`, never `brain/` itself). Refusals for a vanished or unreadable `brain/`
-  route their fix command through `config.source_toggle_name`, naming `mm disable-source agy`.
+  `agy-brain` as its own row with its own path, enabled exactly when `agy` is. An initially missing
+  `brain/` is a selected, unavailable source. Push and pull quietly skip it if it has never
+  published locally. Pull creates a missing conversation folder inside an existing `brain/`. If
+  the root disappears after selection, the in-flight apply fails and the root stays absent.
+  Refusals for a vanished or unreadable `brain/` route their fix command through
+  `config.source_toggle_name`, naming `mm disable-source agy`.
 - **Depth-0 conflict discovery.** `resolveflow._synced_scan_dirs` returns only real child
   directories of `brain/`, `resolveflow._find_conflict_files` uses depth-0 `scan_dir.glob(...)`
-  (never `rglob`) for `agy-brain`, and `resolveflow._promote_target_will_sync` gates on
-  `manifest.agy_brain_path_allowed(rel)` and `not manifest._is_excluded(rel)`.
+  (never `rglob`) for `agy-brain`. `resolveflow._promote_target_will_sync` checks
+  `manifest.agy_brain_path_allowed(rel)`, the global exclusions, and the nested-checkout policy.
 
 Tests: `tests/test_manifest.py::TestAgyBrainWalker174A`, `tests/test_config.py::TestAgyBrainDerivationAndBoundaries174A`, `tests/test_conflict_copy.py::TestAgyBrainConflictDiscovery174A`, `tests/test_integration.py::TestAgyBrainSync174A`.

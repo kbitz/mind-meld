@@ -18639,9 +18639,71 @@ class TestAgyBrainSync174A:
             manifest_c = self._decrypt_manifest(backend, "dev-c")
             assert "agy-brain" not in manifest_c.get("sources", {})
 
-        pulled_c = runner.invoke(app, ["pull"])
-        assert pulled_c.exit_code == 0, pulled_c.output
+        for command in (["pull", "--dry-run"], ["pull"]):
+            pulled_c = runner.invoke(app, command)
+            assert pulled_c.exit_code == 0, pulled_c.output
+            assert "skipping unknown source 'agy-brain'" not in pulled_c.output
         assert not brain_c.exists()
+
+    def test_pull_does_not_recreate_brain_removed_during_download(self, tmp_path, monkeypatch):
+        _, _, config_a, config_b, brain_a, brain_b = self._setup_two_machines(tmp_path, monkeypatch)
+        self._activate(monkeypatch, config_a, brain_a)
+        assert runner.invoke(app, ["push"]).exit_code == 0
+        self._activate(monkeypatch, config_b, brain_b)
+
+        decrypt_blob = pullflow.decrypt
+        brain_removed = False
+
+        def remove_brain_then_decrypt(*args, **kwargs):
+            nonlocal brain_removed
+            if not brain_removed:
+                brain_b.rmdir()
+                brain_removed = True
+            return decrypt_blob(*args, **kwargs)
+
+        with monkeypatch.context() as download:
+            download.setattr(pullflow, "decrypt", remove_brain_then_decrypt)
+            result = runner.invoke(app, ["pull"])
+        assert result.exit_code == 1, result.output
+        assert "cannot create folder" in result.output
+        assert not brain_b.exists()
+
+        brain_b.mkdir()
+        pulled = runner.invoke(app, ["pull"])
+        assert pulled.exit_code == 0, pulled.output
+        assert (brain_b / self.CONV_ID / "spec-draft.md").read_text() == "# Spec v1\n"
+
+    def test_document_with_literal_posix_backslash_round_trips(self, tmp_path, monkeypatch):
+        _, _, config_a, config_b, brain_a, brain_b = self._setup_two_machines(tmp_path, monkeypatch)
+        path = Path(self.CONV_ID) / r"appendix\notes.md"
+        (brain_a / path).write_text("draft appendix")
+
+        self._activate(monkeypatch, config_a, brain_a)
+        pushed = runner.invoke(app, ["push"])
+        assert pushed.exit_code == 0, pushed.output
+        self._activate(monkeypatch, config_b, brain_b)
+        pulled = runner.invoke(app, ["pull"])
+        assert pulled.exit_code == 0, pulled.output
+        assert (brain_b / path).read_text() == "draft appendix"
+
+    def test_oversized_published_document_names_only_supported_remedies(
+        self, tmp_path, monkeypatch
+    ):
+        backend, _, config_a, _, brain_a, _ = self._setup_two_machines(tmp_path, monkeypatch)
+        self._activate(monkeypatch, config_a, brain_a)
+        assert runner.invoke(app, ["push"]).exit_code == 0
+        published = backend.get("manifests/dev-a/manifest.json.enc")
+
+        config = config_module.load_config(config_a)
+        config["sync"]["max_file_size"] = 64
+        save_config(config, config_a)
+        (brain_a / self.CONV_ID / "spec-draft.md").write_text("x" * 65)
+
+        refused = runner.invoke(app, ["push"])
+        assert refused.exit_code == 1, refused.output
+        assert "sync.max_file_size" in refused.output
+        assert "exclude_patterns" not in refused.output
+        assert backend.get("manifests/dev-a/manifest.json.enc") == published
 
     def test_disable_agy_mints_no_agy_brain_tombstones_and_peer_keeps_documents(
         self, tmp_path, monkeypatch
@@ -18690,6 +18752,21 @@ class TestAgyBrainSync174A:
         # (f) A removes brain/ after publishing: push exits 1 naming mm disable-source agy.
         self._activate(monkeypatch, config_a, brain_a)
         published_raw = backend.get("manifests/dev-a/manifest.json.enc")
+        brain_root = brain_a.resolve()
+        scandir = os.scandir
+
+        def deny_brain_listing(path):
+            if path == brain_root:
+                raise PermissionError("directory listing refused")
+            return scandir(path)
+
+        with monkeypatch.context() as scan:
+            scan.setattr(os, "scandir", deny_brain_listing)
+            denied = runner.invoke(app, ["push"])
+        assert denied.exit_code == 1, denied.output
+        assert "mm disable-source agy" in denied.output
+        assert backend.get("manifests/dev-a/manifest.json.enc") == published_raw
+
         shutil.rmtree(brain_a)
         refused = runner.invoke(app, ["push"])
         assert refused.exit_code == 1, refused.output
@@ -18703,7 +18780,9 @@ class TestAgyBrainSync174A:
         (tmp_path / "machine_a" / ".gemini" / "config" / "AGENTS.md").write_text("# agents v2\n")
         recreated = runner.invoke(app, ["push"])
         assert recreated.exit_code == 0, recreated.output
-        assert "left" in recreated.output.lower()
+        flat = " ".join(recreated.output.split())
+        assert "2 files left out because" in flat
+        assert "is new; run mm pull to restore them." in flat
         manifest_a = self._decrypt_manifest(backend, "dev-a")
         assert not [k for k in manifest_a["tombstones"] if k.startswith("agy-brain:")]
 

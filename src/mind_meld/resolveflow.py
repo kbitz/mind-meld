@@ -423,7 +423,11 @@ def _promote_target_will_sync(src_cfg: dict, target: Path) -> bool:
     if not in_scan_dir:
         return False
     if src_cfg.get("type") == manifest.AGY_BRAIN_SOURCE_NAME:
-        return manifest.agy_brain_path_allowed(rel) and not manifest._is_excluded(rel)
+        return (
+            manifest.agy_brain_path_allowed(rel)
+            and not manifest._is_excluded(rel)
+            and manifest.nested_repo_root(resolved_target.parent, base_path) is None
+        )
     exclude_patterns = list(src_cfg.get("exclude_patterns") or [])
     include_patterns = (
         list(src_cfg.get("include_patterns") or [])

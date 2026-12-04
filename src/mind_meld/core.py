@@ -1179,15 +1179,15 @@ def _prove_omitted_paths_absent(
                 continue
             if st.st_size > max_file_size:
                 size_mb = st.st_size / (1024 * 1024)
+                remedy = "Raise sync.max_file_size in config.toml"
+                if src_name != manifest.AGY_BRAIN_SOURCE_NAME:
+                    remedy += " or add a precise exclude_patterns glob under this source"
                 raise SnapshotError(
                     snapshot_refusal(
                         source=src_name,
                         rel_path=rel_path,
                         problem=(f"is still present but exceeds max_file_size ({size_mb:.1f}MB)"),
-                        next_action=(
-                            "Raise sync.max_file_size in config.toml or add a "
-                            "precise exclude_patterns glob under this source, then run mm push."
-                        ),
+                        next_action=f"{remedy}, then run mm push.",
                     )
                 )
             raise SnapshotError(

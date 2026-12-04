@@ -39,7 +39,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, NoReturn
 
-from mind_meld import fsutil, projectid
+from mind_meld import config, fsutil, projectid
 from mind_meld.errors import (
     ManifestError,
     SnapshotChanged,
@@ -2968,12 +2968,16 @@ def walk_codex_memory_source(
 
 def agy_brain_path_allowed(rel: object) -> bool:
     """True when ``rel`` is a direct file inside one conversation folder (``<folder>/<file>``)."""
-    if not isinstance(rel, str) or not rel or rel.startswith("/") or "\\" in rel:
+    if not isinstance(rel, str):
         return False
     parts = rel.split("/")
-    if len(parts) != 2:
+    if len(parts) != 2 or any(part in ("", ".", "..") for part in parts):
         return False
-    return all(part not in ("", ".", "..") for part in parts)
+    try:
+        _validate_rel_path(rel, where=AGY_BRAIN_SOURCE_NAME)
+    except ManifestError:
+        return False
+    return True
 
 
 def walk_agy_brain_source(
@@ -2993,6 +2997,8 @@ def walk_agy_brain_source(
     and skips symlinks and nested git checkouts.
     """
     source_name = source_config.get("name")
+    disable_command = f"mm disable-source {config.source_toggle_name(AGY_BRAIN_SOURCE_NAME)}"
+    restore_access = f"Restore read access, or run '{disable_command}' if it should stop syncing."
     base = Path(source_config["path"]).expanduser().resolve()
     try:
         base.stat()
@@ -3005,7 +3011,7 @@ def walk_agy_brain_source(
                     source=source_name,
                     problem="could not be read",
                     cause=os_error_cause(e),
-                    next_action="Restore read access, then run mm push.",
+                    next_action=restore_access,
                 )
             ) from e
         return {}
@@ -3020,7 +3026,10 @@ def walk_agy_brain_source(
                     source=source_name,
                     rel_path=_rel_or_name(base, base),
                     problem="disappeared while being read",
-                    next_action="Wait for the writer to finish, then run mm push.",
+                    next_action=(
+                        f"Restore the source folder, or run '{disable_command}' "
+                        "if it should stop syncing."
+                    ),
                 )
             ) from e
         return {}
@@ -3032,7 +3041,7 @@ def walk_agy_brain_source(
                     rel_path=_rel_or_name(base, base),
                     problem="could not be enumerated",
                     cause=os_error_cause(e),
-                    next_action="Restore read access, then run mm push.",
+                    next_action=restore_access,
                 )
             ) from e
         return {}
@@ -3158,6 +3167,9 @@ def walk_agy_brain_source(
     files: dict[str, dict[str, Any]] = {}
     seen: set[tuple[int, int]] = set()
     for path in collected_paths:
+        rel_path = _rel_or_name(path, base)
+        if not agy_brain_path_allowed(rel_path):
+            continue
         if path_has_descendant_symlink(path, base, strict=strict, source_name=source_name):
             if on_skip:
                 on_skip(str(path), "symlink")
@@ -3176,7 +3188,7 @@ def walk_agy_brain_source(
             if on_skip:
                 on_skip(str(path), "symlink")
             continue
-        if _is_excluded(_rel_or_name(path, base)):
+        if _is_excluded(rel_path):
             continue
         identity = (st.st_dev, st.st_ino)
         if identity in seen:

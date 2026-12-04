@@ -5955,3 +5955,6 @@ class TestAgyBrainConflictDiscovery174A:
         nested = conv / ".system_generated" / "spec-draft.from-devA1234-20261204-120000.md"
         assert resolveflow._promote_target_will_sync(src_cfg, direct) is True
         assert resolveflow._promote_target_will_sync(src_cfg, nested) is False
+        (conv / ".git").mkdir()
+        (conv / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+        assert resolveflow._promote_target_will_sync(src_cfg, direct) is False
