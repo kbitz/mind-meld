@@ -2590,10 +2590,11 @@ type `agy-brain` are rejected by `config._validate_sources`.
   `manifest.agy_brain_path_allowed(rel)` holds (exact two-segment `<folder>/<file>` path). Removing
   a conversation folder or one of its documents therefore mints deletion records (each kept as a
   30-day recovery copy on peers). Removing and recreating `brain/` mints no deletion records.
-  Before publishing a snapshot that omits documents after a root reset, push verifies that
-  each omitted version has a readable peer blob with matching bytes and no active deletion
-  record. If verification fails, push keeps its accepted manifest. When that snapshot is
-  available for recovery, the refusal names `mm pull --from <device-id> --source agy-brain`.
+  Before publishing a snapshot that omits documents after a root reset, push checks whether
+  an active peer deletion already covers each omitted version. Every remaining version needs
+  a readable peer blob with matching bytes and a path eligible for pull. If verification
+  fails, push keeps its accepted manifest. When that snapshot is available for recovery, the
+  refusal names `mm pull --from <device-id> --source agy-brain`.
 - **Consumer confinement and disabled translation.** `core._filter_excluded_paths` (including its
   empty-map fast path) drops any `agy-brain` file or `agy-brain:` tombstone failing
   `manifest.agy_brain_path_allowed`. `core._filter_disabled_sources` ignores a stale `agy-brain`
@@ -2602,8 +2603,9 @@ type `agy-brain` are rejected by `config._validate_sources`.
 - **Toggles, availability, pull and refusals.** `mm enable-source agy-brain` and
   `mm disable-source agy-brain` leave config untouched and point to `agy`. `mm sources` shows
   `agy-brain` as its own row with its own path, enabled exactly when `agy` is. An initially missing
-  `brain/` is a selected, unavailable source. Push and pull quietly skip it if it has never
-  published locally. Pull creates a missing conversation folder inside an existing `brain/`. If
+  `brain/` is a selected, unavailable source. Push quietly skips a root that has never
+  published locally, and pull waits for an existing root. Pull creates a missing
+  conversation folder inside an existing `brain/`. If
   the root disappears after selection, the in-flight apply fails and the root stays absent.
   Refusals for a vanished or unreadable `brain/` route their fix command through
   `config.source_toggle_name`, naming `mm disable-source agy`.

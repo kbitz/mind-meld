@@ -1579,16 +1579,19 @@ class MintGuard:
             return ""
         clauses = []
         for (src, root), folder in self.folders.items():
+            count = self.root_counts[(src, root)]
+            if not count:
+                continue
             reason = self.reasons[src][root]
             state = "cannot be read" if reason == "unreadable" else f"is {reason}"
             remedy = (
                 "restore read access" if reason == "unreadable" else "run mm pull to restore them"
             )
             clauses.append(
-                f"{_count(self.root_counts[(src, root)], 'file', 'files')} left out because "
+                f"{_count(count, 'file', 'files')} left out because "
                 f"{safe_str(folder)} {state}; {remedy}"
             )
-        return "; ".join(clauses) + "."
+        return "; ".join(clauses) + "." if clauses else ""
 
 
 def compute_mint_guard(
@@ -2599,6 +2602,7 @@ def _require_left_out_restorable(
     passphrase: str,
     memory_kb: int,
     *,
+    max_file_size: int,
     own_snapshot_available: bool,
 ) -> None:
     """Keep the last published brain documents unless ordinary pull can restore them."""
@@ -2607,22 +2611,35 @@ def _require_left_out_restorable(
     if not missing or prior is None:
         return
 
+    try:
+        inventory = _devices_module.inventory_devices(backend)
+    except (OSError, MindMeldError):
+        inventory = _devices_module.DeviceInventory()
+    pullable_peers = {device["device_id"] for device in inventory.valid} - {device_id}
     peer_manifests = {}
-    with suppress(OSError, MindMeldError):
-        for device in _devices_module.list_devices(backend):
-            peer_id = device["device_id"]
-            if peer_id == device_id:
-                continue
-            with suppress(OSError, MindMeldError):
-                fetched = _fetch_remote_manifest(backend, peer_id, passphrase, memory_kb)
-                if fetched.is_ok and fetched.manifest is not None:
-                    peer_manifests[peer_id] = fetched.manifest
+    # Like pull, read deletion records from recently vanished device entries
+    # but only use registered peers for file recovery.
+    for peer_id in sorted(pullable_peers.union(inventory.vanished) - {device_id}):
+        with suppress(OSError, MindMeldError):
+            fetched = _fetch_remote_manifest(backend, peer_id, passphrase, memory_kb)
+            if fetched.is_ok and fetched.manifest is not None:
+                peer_manifests[peer_id] = fetched.manifest
 
     manifests = {**peer_manifests, device_id: prior}
     tombstones = collect_tombstones(list(manifests), manifests.get)
     prior_files = prior["sources"][source]["files"]
-    unverified = set(missing)
+    settled_deletions = {
+        rel
+        for rel in missing
+        if is_content_hash(digest := prior_files[rel].get("sha256"))
+        and tombstones.get(f"{source}:{rel}", {}).get("sha256") == digest
+    }
+    unverified = missing - settled_deletions
+    # Keep the omission out of the content diff and omit its recovery notice.
+    guard.root_counts[(source, "")] -= len(settled_deletions)
     for peer_id, peer in peer_manifests.items():
+        if peer_id not in pullable_peers:
+            continue
         peer_files = peer.get("sources", {}).get(source, {}).get("files", {})
         for rel in sorted(unverified.intersection(peer_files)):
             if is_tombstoned(source, rel, tombstones):
@@ -2630,7 +2647,12 @@ def _require_left_out_restorable(
             info = prior_files[rel]
             digest = info.get("sha256")
             size = info.get("size")
-            if peer_files[rel].get("sha256") != digest or type(size) is not int or size < 0:
+            if (
+                not is_content_hash(digest)
+                or peer_files[rel].get("sha256") != digest
+                or type(size) is not int
+                or not 0 <= size <= max_file_size
+            ):
                 continue
             try:
                 # Allow for gzip overhead and the encryption envelope.
@@ -2645,17 +2667,21 @@ def _require_left_out_restorable(
             if hashlib.sha256(data).hexdigest() == digest:
                 unverified.remove(rel)
         if not unverified:
-            return
+            break
 
-    next_action = "Restore the documents from a local recovery copy, then run mm push."
-    if own_snapshot_available and not any(
-        is_tombstoned(source, rel, tombstones) for rel in unverified
-    ):
+    if not unverified:
+        return
+    suppressed = {rel for rel in unverified if is_tombstoned(source, rel, tombstones)}
+    next_action = "Restore the documents from a recovery copy or backup, then run mm push."
+    if own_snapshot_available and unverified - suppressed:
         command = f"mm pull --from {shlex.quote(device_id)} --source {source}"
         next_action = f"Recover from this device's published snapshot with '{command}'."
+        if suppressed:
+            next_action += " Restore any remaining documents from a recovery copy or backup."
     raise SnapshotError(
         snapshot_refusal(
             source=source,
+            rel_path=next(iter(unverified)) if len(unverified) == 1 else None,
             problem=f"has {_count(len(unverified), 'omitted document', 'omitted documents')} "
             "with no verified peer copy",
             next_action=next_action,

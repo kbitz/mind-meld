@@ -2662,6 +2662,7 @@ def _push_core(
         device_id,
         passphrase,
         memory_kb,
+        max_file_size=max_file_size,
         own_snapshot_available=fetch.is_ok and not fetch.conflict_copies_only,
     )
     core.stamp_left_out(guard, remote_manifest, fetch.manifest if fetch.is_ok else None)

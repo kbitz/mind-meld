@@ -18827,13 +18827,58 @@ class TestAgyBrainSync174A:
         assert backend.get(manifest_path) == published
         preview = runner.invoke(app, ["gc", "--dry-run"])
         assert preview.exit_code == 0, preview.output
-        assert "orphan" not in preview.output.lower() or "0 orphan" in preview.output.lower()
+        assert "0 orphaned blobs found." in preview.output
         assert backend.exists(storage_keys.blob_key("dev-a", digest))
 
         restored = runner.invoke(app, ["pull", "--from", "dev-a", "--source", "agy-brain"])
         assert restored.exit_code == 0, restored.output
         assert (brain_a / doc).read_text() == "# Spec v1\n"
         assert runner.invoke(app, ["push"]).exit_code == 0
+
+    @pytest.mark.parametrize("peer_has_live_blob", [True, False])
+    def test_recreated_brain_honors_peer_deletion_and_protects_live_document(
+        self, tmp_path, monkeypatch, peer_has_live_blob
+    ):
+        backend, _, config_a, config_b, brain_a, brain_b = self._setup_two_machines(
+            tmp_path, monkeypatch
+        )
+        self._activate(monkeypatch, config_a, brain_a)
+        assert runner.invoke(app, ["push"]).exit_code == 0
+
+        self._activate(monkeypatch, config_b, brain_b)
+        assert runner.invoke(app, ["pull"]).exit_code == 0
+        assert runner.invoke(app, ["push"]).exit_code == 0
+        deleted_doc = f"{self.CONV_ID}/spec-draft.md"
+        live_doc = f"{self.CONV_ID}/pass3.diff"
+        (brain_b / deleted_doc).unlink()
+        assert runner.invoke(app, ["push"]).exit_code == 0
+        manifest_b = self._decrypt_manifest(backend, "dev-b")
+        assert f"agy-brain:{deleted_doc}" in manifest_b["tombstones"]
+        if not peer_has_live_blob:
+            peer_digest = manifest_b["sources"]["agy-brain"]["files"][live_doc]["sha256"]
+            backend.delete(storage_keys.blob_key("dev-b", peer_digest))
+
+        self._activate(monkeypatch, config_a, brain_a)
+        shutil.rmtree(brain_a)
+        brain_a.mkdir()
+        pushed = runner.invoke(app, ["push"])
+        if peer_has_live_blob:
+            assert pushed.exit_code == 0, pushed.output
+            assert "1 file left out because" in pushed.output
+            assert runner.invoke(app, ["pull"]).exit_code == 0
+        else:
+            assert pushed.exit_code == 1, pushed.output
+            assert "1 omitted document" in pushed.output
+            assert "mm pull --from dev-a --source agy-brain" in pushed.output
+            assert (
+                runner.invoke(app, ["pull", "--from", "dev-a", "--source", "agy-brain"]).exit_code
+                == 0
+            )
+            assert runner.invoke(app, ["push"]).exit_code == 0
+        assert not (brain_a / deleted_doc).exists()
+        assert (brain_a / live_doc).read_text() == "--- a\n+++ b\n"
+        manifest_a = self._decrypt_manifest(backend, "dev-a")
+        assert f"agy-brain:{deleted_doc}" not in manifest_a["tombstones"]
 
     def test_concurrent_edit_creates_sidecar_listed_by_find_conflict_files(
         self, tmp_path, monkeypatch
@@ -18867,3 +18912,10 @@ class TestAgyBrainSync174A:
         assert sidecar_path.parent.resolve() == (brain_b / self.CONV_ID).resolve()
         assert sidecar_path.read_text() == "# Spec from A\n"
         assert canonical_path is not None and canonical_path.resolve() == spec_b.resolve()
+
+        (spec_b.parent / ".git").mkdir()
+        (spec_b.parent / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+        promoted = runner.invoke(app, ["resolve", str(sidecar_path)], input="p\n")
+        assert promoted.exit_code == 0, promoted.output
+        assert "stays local" in promoted.output
+        assert "include_files" not in promoted.output

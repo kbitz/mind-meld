@@ -79,6 +79,7 @@ def _synced_scan_dirs(src_cfg: dict, base_path: Path) -> list[Path]:
     - grok type: skills, commands, rules at the source root, plus memory-v2
       topics/ in global and each workspace
     - muse type: memory at the source root
+    - agy-brain type: scan only direct files within real conversation folders
     - generic type: include_dirs (relative to source root)
     """
     src_type = src_cfg.get("type", "claude")
@@ -1066,10 +1067,16 @@ def _resolve_interactive_loop(
                     f"{safe_terminal_str(promoted_target.name)} stays local to this machine."
                 )
             elif src_cfg is not None and not _promote_target_will_sync(src_cfg, promoted_target):
-                core._warning(
-                    f"{promoted_target.name} is under an include_files source and will not "
-                    "sync until you add it to config."
-                )
+                if src_name == manifest.AGY_BRAIN_SOURCE_NAME:
+                    core._notice(
+                        f"{safe_terminal_str(promoted_target.name)} stays local under the "
+                        "Antigravity conversation sync rules."
+                    )
+                else:
+                    core._warning(
+                        f"{promoted_target.name} is under an include_files source and will not "
+                        "sync until you add it to config."
+                    )
 
     if failed:
         core._print_error(
