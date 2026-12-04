@@ -2,7 +2,7 @@
 
 State-organized execution plan: **In Progress** / **Current Plan** / **Future** / **Shipped**. Only shipped work has stable IDs; upcoming Groups and Tracks are regenerated whenever the roadmap is refreshed.
 
-**mm syncs agent context and reports fleet usage for Claude Code, Codex, Grok Build, Muse and Antigravity.** [docs/SPEC.md](SPEC.md) is the product authority: its table says what each host gets, and the selected target is the owner's macOS and Linux fleet on Syncthing, reached by carrying the 1.x store onto a Syncthing folder. Each machine moves on its own schedule by reinstalling mm and joining the Syncthing fleet; a Mac not yet moved keeps running on iCloud Drive (SPEC O2). That target was achieved and released as 2.0.0 on 2026-11-28 ([PROGRESS.md](PROGRESS.md#acceptance): O1 through O4, O7 and O9 accepted, O6 through O8 holding). Current Plan is empty: the developer, 2026-12-01: "roadmap regen is fine, but otherwise don't think we have any work to do at this point".
+**mm syncs agent context and reports fleet usage for Claude Code, Codex, Grok Build, Muse and Antigravity.** [docs/SPEC.md](SPEC.md) is the product authority: its table says what each host gets, and the selected target is the owner's macOS and Linux fleet on Syncthing, reached by carrying the 1.x store onto a Syncthing folder. Each machine moves on its own schedule by reinstalling mm and joining the Syncthing fleet; a Mac not yet moved keeps running on iCloud Drive (SPEC O2). That target was achieved and released as 2.0.0 on 2026-11-28 ([PROGRESS.md](PROGRESS.md#acceptance): O1 through O4, O7 and O9 accepted, O6 through O8 holding). Version 2.0.1 retired the pre-v0.9.2 conflict format (Track 173A). Current Plan holds one Track: syncing Antigravity's conversation documents, which the developer asked for on 2026-12-04 and the spec added to the Antigravity row the same day.
 
 Standing constraints are admission criteria for new Tracks. Apply the [planning rules](../AGENTS.md#planning) when drafting or draining work; the [constraint history](roadmap-shipped.md#planning-constraint-history) records their rationale.
 
@@ -17,48 +17,50 @@ Standing constraints are admission criteria for new Tracks. Apply the [planning 
 - **One user, no compatibility work (spec, 2026-10-19).** Commands, config, output and host families may change with a README Upgrading note; only the storage-format refusal gates are kept. A Track that exists only to preserve compatibility is refused.
 - **Output earns its line and uses the shared style (spec O8, amended 2026-11-10).** A Track that adds output to push or pull must show it is something that actually happened, a failure with its fix, data at risk or an actionable warning; routine detail (timings, counts of skipped or unchanged items, capture internals) goes to `--verbose`, `mm status` or `mm diag`. The auto commands stay silent unless the owner must act. Any new output on a hand-run command uses the shared style (O8.6) documented in the shared output helpers.
 - **Core and extensions (spec, 2026-10-23).** Before a Track changes a host adapter or command group that still lives in `cli.py` or `host_usage.py`, a move-only Track just before it moves that piece into its own module behind a contract test, with no behavior change. No Track moves code that no planned Track changes; there is no one-shot rewrite.
-- **Factory card conventions (2026-11-27, extended 2026-12-01).** Every Current Plan card keeps a `_tier: routine|standard|novel_` line. Any `_blocked-by:` line in Current Plan names Track IDs (for example `_blocked-by: 169A_`), never work-item IDs (`wi-...`), or is omitted when Group order already covers the dependency. A card's numbered acceptance list follows an `**Acceptance:**` label line; the factory's ready and next-track tooling refuses a card whose numbered list has no label or whose `_blocked-by:` names a work-item ID.
+- **Factory card conventions (2026-11-27, extended 2026-12-01 and 2026-12-04).** Every Current Plan card keeps a `_tier: routine|standard|novel_` line and an unfenced `**Problem:** <observed gap>` line; the factory refuses a card without one. Any `_blocked-by:` line in Current Plan names Track IDs (for example `_blocked-by: 169A_`), never work-item IDs (`wi-...`), or is omitted when Group order already covers the dependency. A card's numbered acceptance list follows an `**Acceptance:**` label line; the factory's ready and next-track tooling refuses a card whose numbered list has no label or whose `_blocked-by:` names a work-item ID.
 
 ---
 
 ## In Progress
 
-None declared (2026-12-01). No branch, session or open pull request is active for any Track.
+None declared (2026-12-04). No branch, session or open pull request is active for any Track.
 
 ## Current Plan
 
-_tombstone: 27, 70, 71, 72, 73, 74, 86, 87, 88, 89, 90, 91, 92, 93, 94, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172_
+_tombstone: 27, 70, 71, 72, 73, 74, 86, 87, 88, 89, 90, 91, 92, 93, 94, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173_
 
-### Group 173: Retire the pre-v0.9.2 conflict era
+### Group 174: Sync Antigravity conversation documents
 
 _Depends on: none_
 
-**This group delivers:** one conflict direction everywhere: pull stops sweeping for pre-v0.9.2 conflict copies, `mm resolve` loses its second label set, and a rerun after a failed promote can no longer show a newly created file as the remote side.
+**This group delivers:** the documents Antigravity writes for the owner in each conversation folder reach every machine with Antigravity enabled, while its transcripts, step outputs, scratch and uploads stay local.
 
-#### Track 173A: Retire pre-v0.9.2 conflict-format support
-_3 tasks . ~150 LOC . medium risk . 23 files_
-_id: wi-06a869_
+#### Track 174A: Sync Antigravity conversation documents (top-level files in each brain folder)
+_3 tasks . ~250 LOC . medium risk . 11 files_
+_id: wi-7caaad_
 _tier: standard_
-**Outcome:** Pull and `mm resolve` carry only the post-v0.9.2 conflict format. Each pull skips the pre-inversion sweep and fleet version floor, `mm resolve` dispatches one way, and no leftover pre-v0.9.2 copy can be reaped or mislabelled.
-**Supports:** [SPEC](SPEC.md) O1 (sync converges) and the "One user, no compatibility contract" constraint; developer (verbatim), 2026-12-01: "yes let's do the retirement".
-**Done when:** every Acceptance item below holds, with the owner's per-machine `mm conflicts` results recorded in the PR, and `./bin/check --affected` passes.
+**Problem:** Antigravity writes the documents it produces for the owner (for example `spec-draft.md` or `pass3.diff`) as files directly inside `~/.gemini/antigravity-cli/brain/<conversation-uuid>/`, and mm never syncs them: the `agy` source is rooted at `~/.gemini/config` and carries only `skills/`, `rules/`, `AGENTS.md` and `GEMINI.md`, so a document Antigravity wrote on one machine is missing on every other.
+**Outcome:** With Antigravity enabled, the owner finds each Antigravity conversation document on every machine after push and pull, and each conversation's transcripts, step outputs, scratch files and uploads stay on the machine that wrote them.
+**Supports:** [SPEC](SPEC.md) MVP-1, the Antigravity row of "What mm syncs and reports" (amended 2026-12-04), O1 (sync converges) and O6 (allowlisted scope); developer, 2026-12-04: "ok, we need mind-meld to sync that gemini folder", then "1" to "Yes, top-level files only".
+**Done when:** every Acceptance item below holds, with the live check in item 5 recorded in the PR, and `./bin/check --affected` passes.
 
 **Acceptance:**
-1. Before any code is removed, `mm conflicts` on every fleet machine lists no pre-v0.9.2 (`v0-`) conflict copy. The PR records each machine by role with its result; a copy found is resolved with `mm resolve` first.
-2. The pre-inversion era is gone: the `v0-` migration on pull and resolve discovery (`_migrate_pre_inversion_conflict`, the inversion marker, `_INVERSION_SHIPPED_AT`), the `INVERSION_MIN_VERSION` floor in `_check_fleet_version_or_refuse` (its unreadable-`device.json` refusal is a separate decision the plan states), the pre-v0.9.0 `c`/`f` letter rejection, and the pre-inversion branches of resolve's dispatch, the conflict diff and the `mm conflicts` listing.
-3. `_apply_conflict`'s stale-copy cleanup is checked against the removal: it still reaps only same-peer post-inversion copies. A test shows that a leftover `v0-` copy (for example from a restored backup) is never reaped by that cleanup or `mm gc`, never overwritten and never pushed as ordinary content; mm leaves it in place and the output says how to handle it.
-4. A rerun after a failed promote never shows pre-inversion labels for a file another writer created at the original's name (Future entry wi-ac59dd, folded in). A test pins it.
-5. Tests and docs describing the pre-inversion era are removed or updated: `docs/invariants/conflicts.md`, `sync.md` and `README.md`, the AGENTS.md conflict-invariants pointer, and a README Upgrading note.
+1. With `agy` enabled, push publishes each regular file directly inside `~/.gemini/antigravity-cli/brain/<uuid>/` (any extension), and pull writes it to the same path on a peer, creating the conversation folder when the peer has none. Files directly in `brain/` itself, symlinks and other non-regular entries are not published.
+2. Nothing under a conversation's `.system_generated/`, `scratch/`, `.user_uploaded/` or any other subfolder is published, and the push does not descend into those folders: a test shows a conversation's subfolders are neither listed nor read during the scan (`.system_generated/` holds nearly all of the 3.1 GB measured on a Linux machine on 2026-12-04, single files up to 29 MB).
+3. The brain documents follow `agy`'s opt-in (`OPT_IN_SOURCE_NAMES`): enabling Antigravity in `mm init` or with `mm enable-source agy` turns them on, `mm disable-source agy` turns them off, and a machine whose config already enables `agy` gets them after upgrading with no new question. A machine with no `brain/` folder publishes nothing for it and reports no error.
+4. Deleting a conversation folder or one of its documents on one machine deletes those documents on peers at their next pull, each kept as a 30-day local recovery copy (SPEC O1.1); a test pins the deletion and its recovery copy, and the README says that pruning old Antigravity conversations on one machine removes their documents fleet-wide and how to recover one.
+5. Live check on one machine with Antigravity installed: a conversation folder that holds only a synced document, with no matching conversation on that machine, is still present after Antigravity restarts and opens a conversation, so mm never reads an Antigravity cleanup as a deletion and sends it back to the machine that wrote the document. The PR records the Antigravity version and the result; if Antigravity removes such folders, stop and ask the owner before merging.
+6. `docs/invariants/events-retro.md` (Antigravity sync scope), `docs/invariants/sync.md` (the walker's new one-level rule) and the invariants module map describe the change.
 
-_touches: src/mind_meld/resolveflow.py, src/mind_meld/pullflow.py, src/mind_meld/manifest.py, src/mind_meld/cli.py, src/mind_meld/conflictdiff.py, src/mind_meld/retention.py, src/mind_meld/devices.py, src/mind_meld/synclog.py, tests/test_conflict_copy.py, tests/test_integration.py, tests/test_conflictdiff.py, tests/test_manifest.py, tests/test_pullflow.py, tests/test_compat_contract.py, tests/test_codex_memory_source.py, tests/test_write_guard_inventory.py, tests/test_docs_routing.py, tests/test_module_boundaries.py, docs/invariants/conflicts.md, docs/invariants/sync.md, docs/invariants/README.md, AGENTS.md, README.md_
-_read-first: docs/invariants/conflicts.md, docs/invariants/README.md, src/mind_meld/resolveflow.py (`_find_conflict_files`, `_migrate_pre_inversion_conflict`, `_resolve_interactive_loop`), src/mind_meld/pullflow.py (`_apply_conflict`, `_check_fleet_version_or_refuse`), src/mind_meld/retention.py_
+_touches: src/mind_meld/config.py, src/mind_meld/manifest.py, src/mind_meld/core.py, src/mind_meld/sourceflow.py, tests/test_manifest.py, tests/test_config.py, tests/test_integration.py, README.md, docs/invariants/events-retro.md, docs/invariants/sync.md, docs/invariants/README.md_
+_read-first: docs/SPEC.md (Antigravity row), docs/invariants/sync.md, docs/invariants/README.md, src/mind_meld/config.py (`DEFAULT_SOURCES` `agy` entry, `OPT_IN_SOURCE_NAMES`), src/mind_meld/manifest.py (`walk_generic_source`, `_collect_regular_files_scandir`, `_dir_is_policy_skipped`, `matches_include_patterns`; the Codex memory second root `walk_codex_memory_source` / `CODEX_MEMORY_SOURCE_NAME` is a precedent for a second root carried by an existing source), src/mind_meld/core.py (`_configure_codex_memory`, `_compute_recommended_includes_diff`)_
 _verify: ./bin/check --affected_
 
-_Source: Future wi-06a869 ("Retire pre-v0.9.2 conflict-format support in 2.0": /full-review at `3289de2`, drained 2026-11-15; the developer approved retiring it in the 2.0 line), with wi-ac59dd folded in ("A rerun after a failed promote of a v0- conflict copy shows pre-inversion labels": Track 132D review, drained 2026-11-15). Trigger met by the 2.0.0 release (PR #401). Verified at `12a57d6`: about 335 pre-inversion references across `src/`, `tests/` and `docs/invariants/`, most in `resolveflow.py`, `pullflow.py`, `tests/test_conflict_copy.py` and `tests/test_integration.py`._
+_Source: developer decision, 2026-12-04 (verbatim above), from the manager's probe of a Linux machine on 2026-12-04: `brain/` held 3,398 conversation folders (3.1 GB), nearly all of it under `.system_generated/`. Verified at `c9a9faa`: the `agy` source (`config.DEFAULT_SOURCES`) is `type: "generic"` with `path` `~/.gemini/config`, `include_dirs` `skills`, `rules` and `include_files` `AGENTS.md`, `GEMINI.md`, so the documents need a second root at `~/.gemini/antigravity-cli/brain`. `walk_generic_source` walks each `include_dirs` entry recursively, and its per-source `include_patterns` / `exclude_patterns` filter files without pruning descent (`_dir_is_policy_skipped` prunes only `.git`, built-in excluded folders and marker prefixes), so "files exactly one level below each child folder" needs a walker change. The sync set is small: 1 top-level document across 3,399 conversation folders on this Linux machine on 2026-12-04; the owner's example `spec-draft.md` is on a Mac. The `agy` sync source has no code in `cli.py` or `host_usage.py` (only display names and help text), so the core-and-extensions move-only prerequisite does not apply._
 
-- **Confirm no machine holds a `v0-` copy and pin the cleanup.** The owner runs `mm conflicts` on each fleet machine before removal (criterion 1); add the leftover-`v0-` and failed-promote rerun tests (criteria 3 and 4). _tests/test_conflict_copy.py, tests/test_pullflow.py, ~40 lines._ (S)
-- **Remove the pre-inversion code paths and rewrite their callers.** Migration, inversion marker, version floor, `c`/`f` rejection and the pre-inversion dispatch branches (criterion 2), ~450 lines removed plus ~80 lines of caller rewrites. _src/mind_meld/resolveflow.py, src/mind_meld/pullflow.py, src/mind_meld/manifest.py, src/mind_meld/cli.py, src/mind_meld/conflictdiff.py, src/mind_meld/retention.py, src/mind_meld/devices.py, src/mind_meld/synclog.py._ (M)
-- **Remove pre-inversion tests and update the docs.** Criterion 5. _tests/test_conflict_copy.py, tests/test_integration.py, tests/test_conflictdiff.py, tests/test_manifest.py, tests/test_compat_contract.py, tests/test_codex_memory_source.py, tests/test_write_guard_inventory.py, tests/test_docs_routing.py, tests/test_module_boundaries.py, docs/invariants/conflicts.md, docs/invariants/sync.md, docs/invariants/README.md, AGENTS.md, README.md, ~350 lines (del)._ (S)
+- **Walk one level below each conversation folder.** Define the brain root for `agy` and give the walker a rule that lists regular files directly inside each child folder of the root without descending further, with unit tests for criteria 1 and 2. _src/mind_meld/config.py, src/mind_meld/manifest.py, tests/test_manifest.py, tests/test_config.py, ~140 lines._ (M)
+- **Carry the root with `agy`'s enablement and pin deletion.** Enable, disable and upgrade behavior (criterion 3) and an end-to-end push, pull and deletion test with the recovery copy (criterion 4). _src/mind_meld/core.py, src/mind_meld/sourceflow.py, tests/test_integration.py, ~90 lines._ (M)
+- **Live check and docs.** Run and record criterion 5; update the README and invariants (criteria 4 and 6). _README.md, docs/invariants/events-retro.md, docs/invariants/sync.md, docs/invariants/README.md, ~30 lines._ (S)
 
 ### Execution Map
 
@@ -66,13 +68,13 @@ A Track may start once every Track its `_blocked-by:` names has landed, whatever
 
 Group display adjacency (from the packer / GROUP_DEPS — display only, not a launch gate):
 ```
-- Group 173 ← {}
+- Group 174 ← {}
 ```
 
 Track detail per group:
 ```
-Group 173: Retire the pre-v0.9.2 conflict era
-  +-- Track 173A ........... ~M . 3 tasks
+Group 174: Sync Antigravity conversation documents
+  +-- Track 174A ........... ~L . 3 tasks
 ```
 
 **Total: 1 group . 1 track remaining.**

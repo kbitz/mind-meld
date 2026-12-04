@@ -152,7 +152,15 @@ O2, the retired-introducer note in Constraints and the Syncthing Non-goal
 follow; the README-guide path for an owner-managed machine (marking one fleet
 machine as introducer there) stays, since it is one-way once managed machines
 stop marking peers as introducers. Audience, target, release policy and all
-other outcomes are unchanged.
+other outcomes are unchanged. Amended 2026-12-04 by `/project-spec` to add
+Antigravity's conversation documents to what Antigravity syncs (developer,
+2026-12-04: "ok, we need mind-meld to sync that gemini folder", then "1" to
+"Yes, top-level files only"): the files directly inside each conversation
+folder under `~/.gemini/antigravity-cli/brain/` sync, while each
+conversation's `.system_generated/` transcripts and step outputs, its
+`scratch/` and `.user_uploaded/` folders and anything nested deeper stay
+local. Purpose and the table follow. Audience, target, outcomes and release
+policy are unchanged.
 Earlier text lives in
 `git log -- docs/SPEC.md`.
 
@@ -162,8 +170,8 @@ several machines:
 
 1. **Sync.** It keeps the agents' context identical on every machine, with no
    server and nobody else able to read it: Claude Code memory, Codex skills,
-   Grok Build memory and skills, Muse memory, Antigravity skills and rules,
-   and gstack project state. Finish on one machine and `mm push`;
+   Grok Build memory and skills, Muse memory, Antigravity skills, rules and
+   conversation documents, and gstack project state. Finish on one machine and `mm push`;
    start on another and `mm pull`, and it is all there.
 2. **Usage reporting.** `retro-fleet` reports what the agents did across every
    machine as one fleet: tokens, cost, active days and commits from Claude
@@ -190,7 +198,7 @@ first install sets Syncthing up so it just works.
 | Codex | `skills/`, `plugins/`, `AGENTS.md`, and each machine's Codex memory summaries as read-only per-machine copies in `~/.local/share/mind-meld/codex-memory/<machine>/` (all with the `codex` source) | Tokens and cost from session rollouts, archived ones included |
 | Grok Build | `skills/`, `commands/` and `rules/` under `~/.grok`, and its memory topics (each scope's `topics/` Markdown, global and per repository). `mm init` offers Grok Build and defaults to yes when it detects customizations. To enable it later, run `mm enable-source grok`. Pending observations stay on the machine that captured them | Tokens and cost from local session records, runs through Paseo (ACP) included, in the Grok row |
 | Muse | `memory/`. `mm init` offers Muse and defaults to yes when it finds an eligible memory file. To enable it later, run `mm enable-source muse` | Tokens and cost, as its own `muse` family |
-| Antigravity | `skills/`, `rules/`, `AGENTS.md`, `GEMINI.md` under `~/.gemini/config` | Tokens and cost from conversation steps, as its own `agy` family |
+| Antigravity | `skills/`, `rules/`, `AGENTS.md`, `GEMINI.md` under `~/.gemini/config`, and its conversation documents: the files directly inside each conversation folder under `~/.gemini/antigravity-cli/brain/` (such as `spec-draft.md`). Each conversation's `.system_generated/` transcripts and step outputs, `scratch/`, `.user_uploaded/` and anything nested deeper stay local | Tokens and cost from conversation steps, as its own `agy` family |
 | gstack, gstack-extend | Project state, analytics and retros; generator output and machine-local files (factory manager files, evidence ledgers, browser profiles, pair-review resume copies) excluded | — |
 | mmm-factory | Nothing: `~/.mmm/` stays local, and the factory moves between hosts with mmm-factory's own tool ([factory handover](#factory-handover)) | — (factory workers' tokens count under their host's row) |
 | mm | Its activity log, which `retro-fleet` reads | Git commits per machine |
