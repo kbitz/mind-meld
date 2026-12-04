@@ -2604,6 +2604,7 @@ def _require_left_out_restorable(
     *,
     max_file_size: int,
     own_snapshot_available: bool,
+    case_insensitive: bool = False,
 ) -> None:
     """Keep the last published brain documents unless ordinary pull can restore them."""
     source = manifest.AGY_BRAIN_SOURCE_NAME
@@ -2637,12 +2638,31 @@ def _require_left_out_restorable(
     unverified = missing - settled_deletions
     # Keep the omission out of the content diff and omit its recovery notice.
     guard.root_counts[(source, "")] -= len(settled_deletions)
+    dropped_by_case: set[str] = set()
+    if case_insensitive and unverified:
+        seen_by_fold: dict[str, set[str]] = {}
+        for peer_id, peer in peer_manifests.items():
+            if peer_id not in pullable_peers:
+                continue
+            for rel_path in peer.get("sources", {}).get(source, {}).get("files", {}):
+                if manifest.agy_brain_path_allowed(rel_path) and not manifest._is_excluded(
+                    rel_path
+                ):
+                    seen_by_fold.setdefault(rel_path.casefold(), set()).add(rel_path)
+        for paths in seen_by_fold.values():
+            if len(paths) > 1:
+                dropped_by_case.update(sorted(paths)[1:])
     for peer_id, peer in peer_manifests.items():
         if peer_id not in pullable_peers:
             continue
         peer_files = peer.get("sources", {}).get(source, {}).get("files", {})
         for rel in sorted(unverified.intersection(peer_files)):
-            if is_tombstoned(source, rel, tombstones):
+            if (
+                rel in dropped_by_case
+                or not manifest.agy_brain_path_allowed(rel)
+                or manifest._is_excluded(rel)
+                or is_tombstoned(source, rel, tombstones)
+            ):
                 continue
             info = prior_files[rel]
             digest = info.get("sha256")
@@ -2671,7 +2691,11 @@ def _require_left_out_restorable(
 
     if not unverified:
         return
-    suppressed = {rel for rel in unverified if is_tombstoned(source, rel, tombstones)}
+    suppressed = {
+        rel
+        for rel in unverified
+        if rel in dropped_by_case or is_tombstoned(source, rel, tombstones)
+    }
     next_action = "Restore the documents from a recovery copy or backup, then run mm push."
     if own_snapshot_available and unverified - suppressed:
         command = f"mm pull --from {shlex.quote(device_id)} --source {source}"

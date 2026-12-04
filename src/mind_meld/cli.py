@@ -2655,6 +2655,18 @@ def _push_core(
         still_present=still_present,
         prior_accepted=fetch.is_ok and not fetch.conflict_copies_only and not fetch.merged,
     )
+    brain_src = next(
+        (src for src in sources if src["name"] == manifest.AGY_BRAIN_SOURCE_NAME),
+        None,
+    )
+    brain_case_insensitive = False
+    if brain_src is not None:
+        try:
+            brain_case_insensitive = pullflow._detect_case_insensitive_fs(
+                Path(brain_src["path"]).resolve()
+            )
+        except OSError:
+            brain_case_insensitive = True
     core._require_left_out_restorable(
         guard,
         remote_manifest,
@@ -2664,6 +2676,7 @@ def _push_core(
         memory_kb,
         max_file_size=max_file_size,
         own_snapshot_available=fetch.is_ok and not fetch.conflict_copies_only,
+        case_insensitive=brain_case_insensitive,
     )
     core.stamp_left_out(guard, remote_manifest, fetch.manifest if fetch.is_ok else None)
 

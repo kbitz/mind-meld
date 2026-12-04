@@ -18880,6 +18880,47 @@ class TestAgyBrainSync174A:
         manifest_a = self._decrypt_manifest(backend, "dev-a")
         assert f"agy-brain:{deleted_doc}" not in manifest_a["tombstones"]
 
+    def test_recreated_brain_refuses_when_peer_copy_dropped_by_case_collision(
+        self, tmp_path, monkeypatch
+    ):
+        from mind_meld import pullflow
+
+        backend, _, config_a, config_b, brain_a, brain_b = self._setup_two_machines(
+            tmp_path, monkeypatch
+        )
+        self._activate(monkeypatch, config_a, brain_a)
+        assert runner.invoke(app, ["push"]).exit_code == 0
+        manifest_path = storage_keys.manifest_key("dev-a")
+        published_a = backend.get(manifest_path)
+
+        # Peer B publishes both casings; on a case-insensitive volume pull keeps
+        # the lex-first entry (`Spec-draft.md`) and drops `spec-draft.md`.
+        self._activate(monkeypatch, config_b, brain_b)
+        assert runner.invoke(app, ["pull"]).exit_code == 0
+        (brain_b / self.CONV_ID / "Spec-draft.md").write_text("# Uppercase variant\n")
+        assert runner.invoke(app, ["push"]).exit_code == 0
+
+        self._activate(monkeypatch, config_a, brain_a)
+        monkeypatch.setattr(pullflow, "_detect_case_insensitive_fs", lambda _p: True)
+        shutil.rmtree(brain_a)
+        brain_a.mkdir()
+        pushed = runner.invoke(app, ["push"])
+        assert pushed.exit_code == 1, pushed.output
+        assert "1 omitted document" in pushed.output
+        assert "Restore the documents from a recovery copy or backup" in pushed.output
+        assert "mm pull --from dev-a" not in pushed.output
+        assert backend.get(manifest_path) == published_a
+
+        # Once the peer removes the colliding casing, ordinary push + pull succeeds.
+        self._activate(monkeypatch, config_b, brain_b)
+        (brain_b / self.CONV_ID / "Spec-draft.md").unlink()
+        assert runner.invoke(app, ["push"]).exit_code == 0
+
+        self._activate(monkeypatch, config_a, brain_a)
+        assert runner.invoke(app, ["push"]).exit_code == 0
+        assert runner.invoke(app, ["pull"]).exit_code == 0
+        assert (brain_a / self.CONV_ID / "spec-draft.md").read_text() == "# Spec v1\n"
+
     def test_concurrent_edit_creates_sidecar_listed_by_find_conflict_files(
         self, tmp_path, monkeypatch
     ):
