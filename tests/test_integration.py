@@ -18791,6 +18791,50 @@ class TestAgyBrainSync174A:
         assert (brain_a / self.CONV_ID / "spec-draft.md").read_text() == "# Spec v1\n"
         assert (brain_a / self.CONV_ID / "pass3.diff").read_text() == "--- a\n+++ b\n"
 
+    @pytest.mark.parametrize("peer_state", ["no-publication", "missing-blob", "corrupt-blob"])
+    def test_recreated_brain_keeps_sole_recoverable_publication(
+        self, tmp_path, monkeypatch, peer_state
+    ):
+        backend, _, config_a, config_b, brain_a, brain_b = self._setup_two_machines(
+            tmp_path, monkeypatch
+        )
+        self._activate(monkeypatch, config_a, brain_a)
+        assert runner.invoke(app, ["push"]).exit_code == 0
+        manifest_path = "manifests/dev-a/manifest.json.enc"
+        published = backend.get(manifest_path)
+        doc = f"{self.CONV_ID}/spec-draft.md"
+        digest = self._decrypt_manifest(backend, "dev-a")["sources"]["agy-brain"]["files"][doc][
+            "sha256"
+        ]
+
+        if peer_state != "no-publication":
+            self._activate(monkeypatch, config_b, brain_b)
+            assert runner.invoke(app, ["pull"]).exit_code == 0
+            assert runner.invoke(app, ["push"]).exit_code == 0
+            peer_blob = storage_keys.blob_key("dev-b", digest)
+            assert backend.exists(peer_blob)
+            if peer_state == "missing-blob":
+                backend.delete(peer_blob)
+            else:
+                backend.put(peer_blob, b"damaged synthetic blob")
+
+        self._activate(monkeypatch, config_a, brain_a)
+        shutil.rmtree(brain_a)
+        brain_a.mkdir()
+        refused = runner.invoke(app, ["push"])
+        assert refused.exit_code == 1, refused.output
+        assert "mm pull --from dev-a --source agy-brain" in refused.output
+        assert backend.get(manifest_path) == published
+        preview = runner.invoke(app, ["gc", "--dry-run"])
+        assert preview.exit_code == 0, preview.output
+        assert "orphan" not in preview.output.lower() or "0 orphan" in preview.output.lower()
+        assert backend.exists(storage_keys.blob_key("dev-a", digest))
+
+        restored = runner.invoke(app, ["pull", "--from", "dev-a", "--source", "agy-brain"])
+        assert restored.exit_code == 0, restored.output
+        assert (brain_a / doc).read_text() == "# Spec v1\n"
+        assert runner.invoke(app, ["push"]).exit_code == 0
+
     def test_concurrent_edit_creates_sidecar_listed_by_find_conflict_files(
         self, tmp_path, monkeypatch
     ):

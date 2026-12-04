@@ -2589,8 +2589,11 @@ type `agy-brain` are rejected by `config._validate_sources`.
   `.mind-meld-anchor` directly in `brain/`, and `manifest.scan_root_for` returns `""` only when
   `manifest.agy_brain_path_allowed(rel)` holds (exact two-segment `<folder>/<file>` path). Removing
   a conversation folder or one of its documents therefore mints deletion records (each kept as a
-  30-day recovery copy on peers), whereas removing and recreating `brain/` mints none and restores
-  on `mm pull`.
+  30-day recovery copy on peers). Removing and recreating `brain/` mints no deletion records.
+  Before publishing a snapshot that omits documents after a root reset, push verifies that
+  each omitted version has a readable peer blob with matching bytes and no active deletion
+  record. If verification fails, push keeps its accepted manifest. When that snapshot is
+  available for recovery, the refusal names `mm pull --from <device-id> --source agy-brain`.
 - **Consumer confinement and disabled translation.** `core._filter_excluded_paths` (including its
   empty-map fast path) drops any `agy-brain` file or `agy-brain:` tombstone failing
   `manifest.agy_brain_path_allowed`. `core._filter_disabled_sources` ignores a stale `agy-brain`

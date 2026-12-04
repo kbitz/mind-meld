@@ -2655,6 +2655,15 @@ def _push_core(
         still_present=still_present,
         prior_accepted=fetch.is_ok and not fetch.conflict_copies_only and not fetch.merged,
     )
+    core._require_left_out_restorable(
+        guard,
+        remote_manifest,
+        backend,
+        device_id,
+        passphrase,
+        memory_kb,
+        own_snapshot_available=fetch.is_ok and not fetch.conflict_copies_only,
+    )
     core.stamp_left_out(guard, remote_manifest, fetch.manifest if fetch.is_ok else None)
 
     # Generate tombstones for files that disappeared since last push

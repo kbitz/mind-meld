@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import secrets
+import shlex
 import stat
 import sys
 import threading
@@ -102,7 +103,7 @@ from mind_meld.manifest import (
     _is_excluded as _manifest_is_excluded,
 )
 from mind_meld.safety import safe_str
-from mind_meld.storage.keys import is_content_hash, manifest_key
+from mind_meld.storage.keys import blob_key, is_content_hash, manifest_key
 from mind_meld.storage.local import LocalBackend
 
 FetchStatus = Literal["ok", "missing", "corrupt"]
@@ -2588,6 +2589,78 @@ def _recover_prior_manifest(
         "erase this device's deletion records across your fleet." + suffix
     )
     return None  # unreachable; _error raises
+
+
+def _require_left_out_restorable(
+    guard: MintGuard,
+    prior: dict | None,
+    backend: LocalBackend,
+    device_id: str,
+    passphrase: str,
+    memory_kb: int,
+    *,
+    own_snapshot_available: bool,
+) -> None:
+    """Keep the last published brain documents unless ordinary pull can restore them."""
+    source = manifest.AGY_BRAIN_SOURCE_NAME
+    missing = guard.left_out.get(source)
+    if not missing or prior is None:
+        return
+
+    peer_manifests = {}
+    with suppress(OSError, MindMeldError):
+        for device in _devices_module.list_devices(backend):
+            peer_id = device["device_id"]
+            if peer_id == device_id:
+                continue
+            with suppress(OSError, MindMeldError):
+                fetched = _fetch_remote_manifest(backend, peer_id, passphrase, memory_kb)
+                if fetched.is_ok and fetched.manifest is not None:
+                    peer_manifests[peer_id] = fetched.manifest
+
+    manifests = {**peer_manifests, device_id: prior}
+    tombstones = collect_tombstones(list(manifests), manifests.get)
+    prior_files = prior["sources"][source]["files"]
+    unverified = set(missing)
+    for peer_id, peer in peer_manifests.items():
+        peer_files = peer.get("sources", {}).get(source, {}).get("files", {})
+        for rel in sorted(unverified.intersection(peer_files)):
+            if is_tombstoned(source, rel, tombstones):
+                continue
+            info = prior_files[rel]
+            digest = info.get("sha256")
+            size = info.get("size")
+            if peer_files[rel].get("sha256") != digest or type(size) is not int or size < 0:
+                continue
+            try:
+                # Allow for gzip overhead and the encryption envelope.
+                encrypted = backend.get_bounded(
+                    blob_key(peer_id, digest), max_bytes=2 * size + 65_536
+                )
+                data = crypto.decrypt(
+                    encrypted, passphrase, memory_kb=memory_kb, max_plaintext_bytes=size
+                )
+            except (OSError, MindMeldError, ValueError):
+                continue
+            if hashlib.sha256(data).hexdigest() == digest:
+                unverified.remove(rel)
+        if not unverified:
+            return
+
+    next_action = "Restore the documents from a local recovery copy, then run mm push."
+    if own_snapshot_available and not any(
+        is_tombstoned(source, rel, tombstones) for rel in unverified
+    ):
+        command = f"mm pull --from {shlex.quote(device_id)} --source {source}"
+        next_action = f"Recover from this device's published snapshot with '{command}'."
+    raise SnapshotError(
+        snapshot_refusal(
+            source=source,
+            problem=f"has {_count(len(unverified), 'omitted document', 'omitted documents')} "
+            "with no verified peer copy",
+            next_action=next_action,
+        )
+    )
 
 
 def _collect_peer_tombstones(

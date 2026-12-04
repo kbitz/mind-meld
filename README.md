@@ -264,6 +264,8 @@ If many files were deleted by mistake, pause manual pulls and remove the `mm aut
 
 Pruning old Antigravity conversations on one machine removes their synced documents from every other machine at its next `mm pull`, keeping a 30-day recovery copy on each peer. To restore one on the machine that pruned it, use the same recipe above with `source_name=agy-brain`, `source_dir="$HOME/.gemini/antigravity-cli/brain"`, and `copy_path` / `origin_path` set to `<conversation-id>/<filename>` (for example, `11111111-2222-3333-4444-555555555555/spec-draft.md`), then run `mm push`.
 
+If the whole Antigravity `brain/` folder was recreated and a peer cannot restore an omitted document, `mm push` keeps the previous snapshot. Use the recovery command printed by push to pull directly from this device's published snapshot when available.
+
 <a id="history-database"></a>
 ### History database (state.db)
 
