@@ -119,6 +119,21 @@ def _synced_scan_dirs(src_cfg: dict, base_path: Path) -> list[Path]:
         except OSError:
             pass
         return []
+    if src_type == manifest.AGY_BRAIN_SOURCE_NAME:
+        dirs = []
+        try:
+            with os.scandir(base_path) as it:
+                entries = sorted(it, key=lambda e: e.name)
+        except OSError:
+            return []
+        for entry in entries:
+            try:
+                st = entry.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if stat.S_ISDIR(st.st_mode):
+                dirs.append(Path(entry.path))
+        return dirs
     # generic: include_dirs (resolved) + base for single-file includes
     dirs = []
     for d in src_cfg.get("include_dirs", []):
@@ -202,11 +217,17 @@ def _find_conflict_files(
             if not base_path.exists():
                 continue
 
-        # (1) Recursive scan in include_dirs / SYNCED_SUBDIRS.
+        # (1) Recursive scan in include_dirs / SYNCED_SUBDIRS (depth-0 for agy-brain).
         for scan_dir in _synced_scan_dirs(src_cfg, base_path):
-            # rglob is loose (substring); filter strictly via is_conflict_filename
+            # glob/rglob is loose (substring); filter strictly via is_conflict_filename
             # so user files like notes.sync-conflict-log.md are not listed/reaped.
-            for conflict_path in scan_dir.rglob(f"*{CONFLICT_INFIX}*"):
+            pattern = f"*{CONFLICT_INFIX}*"
+            candidates = (
+                scan_dir.glob(pattern)
+                if src_cfg.get("type") == manifest.AGY_BRAIN_SOURCE_NAME
+                else scan_dir.rglob(pattern)
+            )
+            for conflict_path in candidates:
                 if not is_conflict_filename(conflict_path.name):
                     continue
                 if src_cfg.get("type") == "codex-memory":
@@ -401,6 +422,8 @@ def _promote_target_will_sync(src_cfg: dict, target: Path) -> bool:
             continue
     if not in_scan_dir:
         return False
+    if src_cfg.get("type") == manifest.AGY_BRAIN_SOURCE_NAME:
+        return manifest.agy_brain_path_allowed(rel) and not manifest._is_excluded(rel)
     exclude_patterns = list(src_cfg.get("exclude_patterns") or [])
     include_patterns = (
         list(src_cfg.get("include_patterns") or [])

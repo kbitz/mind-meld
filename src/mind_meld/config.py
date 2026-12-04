@@ -38,6 +38,7 @@ CODEX_MEMORY_COPIES_DIR = "~/.local/share/mind-meld/codex-memory"
 DEFAULT_GROK_DIR = "~/.grok"
 DEFAULT_MUSE_DIR = "~/.local/share/muse"
 DEFAULT_AGY_DIR = "~/.gemini/config"
+DEFAULT_AGY_BRAIN_DIR = "~/.gemini/antigravity-cli/brain"
 DEFAULT_STORAGE_PATH = "~/Sync/mind-meld"
 # Source names that are mm-owned infrastructure (auto-included at init,
 # not user-prompted). Per-machine opt-out remains via `mm disable-source`.
@@ -794,6 +795,13 @@ def _validate_sources(sources: Any) -> None:
                     "config: source 'codex-memory' does not support include_dirs or "
                     "include_files; it syncs Codex memory files only."
                 )
+        if name == "agy-brain" or src["type"] == "agy-brain":
+            raise ConfigError(
+                f"config: [[sync.sources]] entry '{name}': "
+                "Antigravity conversation documents ('agy-brain') follow the 'agy' source "
+                "automatically and cannot be configured directly. "
+                "Remove this [[sync.sources]] entry from config.toml, then re-run 'mm status'."
+            )
         if name in seen_names:
             raise ConfigError(f"config: duplicate source name '{name}'.")
         seen_names.add(name)
@@ -1057,6 +1065,15 @@ def codex_memory_copy_dirs_missing(copies_root: Path) -> list[Path]:
     return []
 
 
+def source_toggle_name(name: str) -> str:
+    """Return the user-facing toggle name for ``name``, mapping derived sources to their parent."""
+    if name == "codex-memory":
+        return "codex"
+    if name == "agy-brain":
+        return "agy"
+    return name
+
+
 def _source_path_available(path_str: str, *, strict: bool, source_name: str) -> bool:
     """Probe a selected source root. Strict mode refuses permission/I/O errors."""
     path = Path(path_str)
@@ -1078,7 +1095,8 @@ def _source_path_available(path_str: str, *, strict: bool, source_name: str) -> 
                     cause=os_error_cause(e),
                     next_action=(
                         "Restore the source folder, or run "
-                        f"'mm disable-source {source_name}' if it should stop syncing."
+                        f"'mm disable-source {source_toggle_name(source_name)}' "
+                        "if it should stop syncing."
                     ),
                 )
             ) from e
@@ -1221,6 +1239,15 @@ def _derive_codex_memory_source(codex: dict[str, Any], sync: dict[str, Any]) -> 
     return source
 
 
+def _derive_agy_brain_source() -> dict[str, Any]:
+    """Derive the internal ``agy-brain`` source from the fixed Antigravity brain root."""
+    return {
+        "name": "agy-brain",
+        "path": str(Path(DEFAULT_AGY_BRAIN_DIR).expanduser()),
+        "type": "agy-brain",
+    }
+
+
 def resolve_sources(
     config: dict[str, Any], *, strict: bool = False, bootstrap: bool = False
 ) -> SourceResolution:
@@ -1254,6 +1281,11 @@ def resolve_sources(
     codex_source = next((s for s in sources if s["name"] == "codex"), None)
     if codex_source is not None:
         sources.append(_derive_codex_memory_source(codex_source, config.get("sync", {})))
+
+    # Track 174A: Antigravity conversation documents follow the selected `agy`
+    # source after disabled-source filtering, at the fixed brain root.
+    if any(s["name"] == "agy" for s in sources):
+        sources.append(_derive_agy_brain_source())
 
     # Only explicit writers bootstrap. Missing default roots remain empty
     # walks for inspection and previews; custom roots are never created.

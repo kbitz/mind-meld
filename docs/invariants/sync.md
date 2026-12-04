@@ -737,8 +737,9 @@ filesystem-rollback limit rather than repeatedly advising `mm push`.
 held and can prove gone, so a removed or restored scan root can never read as a mass
 deletion. Each source's **scan roots** come from `manifest.scan_roots(src)`:
 `projects` for a claude-type source, `skills`, `commands` and `rules` for Grok,
-`memory` for Muse, each `include_dirs` entry for a generic source, and the source
-root itself when it has `include_files`. `mm-events` has none. Each scan root holds a
+`memory` for Muse, `""` (the `brain/` base itself) for `agy-brain`, each `include_dirs`
+entry for a generic source, and the source root itself when it has `include_files`.
+`mm-events` and `codex-memory` have none. Each scan root holds a
 file `.mind-meld-anchor` with a random 32-hex token (0600, `manifest.write_anchor`,
 guarded, `atomic_write_bytes`). The name is in `EXCLUDED` and in
 `_filter_excluded_paths`' conflict-shaped test, so no source publishes it and no peer
@@ -2567,3 +2568,43 @@ markdown files remain the source of truth.
   the pytest write guard. Detached refresh and embed send output to `DEVNULL`.
 
 Tests: `tests/test_memory_index.py`.
+
+## Antigravity conversation documents (Track 174A)
+
+When `agy` survives disabled-source filtering, `config.resolve_sources` derives an internal
+`agy-brain` entry (`type: "agy-brain"`) at the fixed root `config.DEFAULT_AGY_BRAIN_DIR`
+(`~/.gemini/antigravity-cli/brain`). Direct `[[sync.sources]]` entries named `agy-brain` or of
+type `agy-brain` are rejected by `config._validate_sources`.
+
+- **One-level walker (`manifest.walk_agy_brain_source`).** Lists `brain/` once and each real
+  (non-symlink) conversation directory once, collecting only regular files directly inside each
+  conversation folder. Never descends into `.system_generated/`, `scratch/`, `.user_uploaded/` or
+  any other conversation subfolder (and never calls `_collect_regular_files_scandir`). Files
+  directly in `brain/` (including `.mind-meld-anchor`) are silently skipped; symlinks are skipped
+  and reported; nested git checkouts are skipped and reported (`NESTED_REPO_SKIP_REASON`). No
+  extension filter is added, though the global `EXCLUDED` list (`.env`, `.env.*`, `*.log`, `*.tmp`,
+  `*.pyc`, `.DS_Store`, `.mind-meld-log.md`, conflict copies, markers and anchors) still applies as
+  in every other source. Hard links keep generic dedup semantics.
+- **Scan root and anchor.** `manifest.scan_roots` returns `[""]` for `agy-brain`, placing
+  `.mind-meld-anchor` directly in `brain/`, and `manifest.scan_root_for` returns `""` only when
+  `manifest.agy_brain_path_allowed(rel)` holds (exact two-segment `<folder>/<file>` path). Removing
+  a conversation folder or one of its documents therefore mints deletion records (each kept as a
+  30-day recovery copy on peers), whereas removing and recreating `brain/` mints none and restores
+  on `mm pull`.
+- **Consumer confinement and disabled translation.** `core._filter_excluded_paths` (including its
+  empty-map fast path) drops any `agy-brain` file or `agy-brain:` tombstone failing
+  `manifest.agy_brain_path_allowed`. `core._filter_disabled_sources` ignores a stale `agy-brain`
+  entry and strips `agy-brain` whenever `agy` is disabled, preserving tombstones so disabling `agy`
+  deletes nothing on peers.
+- **Toggles, availability, pull and refusals.** `mm enable-source agy-brain` and
+  `mm disable-source agy-brain` leave config untouched and point to `agy`. `mm sources` shows
+  `agy-brain` as its own row with its own path, enabled exactly when `agy` is. A missing `brain/`
+  is selected but unavailable (no error on push; pull creates missing conversation folders inside
+  an existing `brain/`, never `brain/` itself). Refusals for a vanished or unreadable `brain/`
+  route their fix command through `config.source_toggle_name`, naming `mm disable-source agy`.
+- **Depth-0 conflict discovery.** `resolveflow._synced_scan_dirs` returns only real child
+  directories of `brain/`, `resolveflow._find_conflict_files` uses depth-0 `scan_dir.glob(...)`
+  (never `rglob`) for `agy-brain`, and `resolveflow._promote_target_will_sync` gates on
+  `manifest.agy_brain_path_allowed(rel)` and `not manifest._is_excluded(rel)`.
+
+Tests: `tests/test_manifest.py::TestAgyBrainWalker174A`, `tests/test_config.py::TestAgyBrainDerivationAndBoundaries174A`, `tests/test_conflict_copy.py::TestAgyBrainConflictDiscovery174A`, `tests/test_integration.py::TestAgyBrainSync174A`.

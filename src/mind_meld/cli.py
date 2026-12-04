@@ -413,7 +413,7 @@ def _refuse_unavailable_selected_sources(
         prior_files = prior_sources.get(name, {}).get("files") or {}
         if not prior_files:
             continue
-        fix_name = "codex" if name == manifest.CODEX_MEMORY_SOURCE_NAME else name
+        fix_name = _config_module.source_toggle_name(name)
         raise SnapshotError(
             snapshot_refusal(
                 source=name,

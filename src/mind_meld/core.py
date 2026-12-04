@@ -782,6 +782,11 @@ def _filter_excluded_paths(
             return True
         if src_name == "grok" and not _manifest_module.grok_path_allowed(rel_path):
             return True
+        if (
+            src_name == _manifest_module.AGY_BRAIN_SOURCE_NAME
+            and not _manifest_module.agy_brain_path_allowed(rel_path)
+        ):
+            return True
         if _unplaceable(src_name, rel_path) and not (
             tombstone and _kept_deletion(src_name, rel_path)
         ):
@@ -802,6 +807,10 @@ def _filter_excluded_paths(
                     _conflict_shaped(rel)
                     or _unplaceable(src_name, rel)
                     or (src_name == "grok" and not _manifest_module.grok_path_allowed(rel))
+                    or (
+                        src_name == _manifest_module.AGY_BRAIN_SOURCE_NAME
+                        and not _manifest_module.agy_brain_path_allowed(rel)
+                    )
                 ):
                     has_conflict = True
                     break
@@ -817,6 +826,10 @@ def _filter_excluded_paths(
                     _conflict_shaped(rel)
                     or (_unplaceable(tomb_src, rel) and not _kept_deletion(tomb_src, rel))
                     or (tomb_src == "grok" and not _manifest_module.grok_path_allowed(rel))
+                    or (
+                        tomb_src == _manifest_module.AGY_BRAIN_SOURCE_NAME
+                        and not _manifest_module.agy_brain_path_allowed(rel)
+                    )
                 ):
                     has_conflict = True
                     break
@@ -955,9 +968,11 @@ def _filter_disabled_sources(manifest: dict, disabled: list[str]) -> dict:
     section — empty diff = no new tombstones. Existing
     `tombstones[<disabled>:*]` keys flow through unchanged.
     """
-    disabled_set = set(disabled) - {"codex-memory"}
+    disabled_set = set(disabled) - {"codex-memory", _manifest_module.AGY_BRAIN_SOURCE_NAME}
     if "codex" in disabled_set:
         disabled_set.add("codex-memory")
+    if "agy" in disabled_set:
+        disabled_set.add(_manifest_module.AGY_BRAIN_SOURCE_NAME)
     disabled_set |= _config_module.RETIRED_SOURCE_NAMES
     current = manifest.get("sources", {})
     if not current or not any(name in disabled_set for name in current):
@@ -1011,6 +1026,7 @@ def _freeze_nested_checkout_entries(
 
 def _require_published_source_root(src_name: str, base: Path) -> None:
     """Refuse a missing or inaccessible previously published source root."""
+    toggle_name = _config_module.source_toggle_name(src_name)
     try:
         base.stat()
     except FileNotFoundError as e:
@@ -1021,7 +1037,7 @@ def _require_published_source_root(src_name: str, base: Path) -> None:
                 cause=os_error_cause(e),
                 next_action=(
                     "Restore the source folder, or run "
-                    f"'mm disable-source {src_name}' if it should stop syncing."
+                    f"'mm disable-source {toggle_name}' if it should stop syncing."
                 ),
             )
         ) from e
@@ -1033,7 +1049,7 @@ def _require_published_source_root(src_name: str, base: Path) -> None:
                 cause=os_error_cause(e),
                 next_action=(
                     "Restore read access, or run "
-                    f"'mm disable-source {src_name}' if it should stop syncing."
+                    f"'mm disable-source {toggle_name}' if it should stop syncing."
                 ),
             )
         ) from e

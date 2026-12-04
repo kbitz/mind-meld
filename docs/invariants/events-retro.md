@@ -792,8 +792,11 @@ or a future reader) are retained by the aggregator, not listed here.
 A user who declined the `codex` source does not get `~/.codex/sessions`
 (or the archive, `~/.codex/archived_sessions`) parsed — matching
 `_enabled_claude_paths`. Antigravity is a scoped sync source (`type: "generic"`,
-syncing `skills/`, `rules/`, `AGENTS.md`, `GEMINI.md` under `~/.gemini/config`).
-`HOST_READER_SOURCE_GATE["agy"]` is `"agy"`.
+syncing `skills/`, `rules/`, `AGENTS.md`, `GEMINI.md` under `~/.gemini/config`)
+that also derives `agy-brain` (`type: "agy-brain"`, syncing top-level documents
+directly inside each `~/.gemini/antigravity-cli/brain/<conversation>/` folder;
+see `docs/invariants/sync.md`).
+`HOST_READER_SOURCE_GATE["agy"]` stays `"agy"`.
 The callable bound into the sweep passes `read_agy_usage(..., consented=True)`.
 The function itself defaults to `consented=False` and does not stat or open
 `~/.gemini/antigravity-cli/conversations`. Empty sources must yield no Antigravity reader.
