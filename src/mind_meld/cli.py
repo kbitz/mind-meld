@@ -413,7 +413,7 @@ def _refuse_unavailable_selected_sources(
         prior_files = prior_sources.get(name, {}).get("files") or {}
         if not prior_files:
             continue
-        fix_name = "codex" if name == manifest.CODEX_MEMORY_SOURCE_NAME else name
+        fix_name = _config_module.source_toggle_name(name)
         raise SnapshotError(
             snapshot_refusal(
                 source=name,
@@ -2654,6 +2654,29 @@ def _push_core(
         ledger,
         still_present=still_present,
         prior_accepted=fetch.is_ok and not fetch.conflict_copies_only and not fetch.merged,
+    )
+    brain_src = next(
+        (src for src in sources if src["name"] == manifest.AGY_BRAIN_SOURCE_NAME),
+        None,
+    )
+    brain_case_insensitive = False
+    if brain_src is not None:
+        try:
+            brain_case_insensitive = pullflow._detect_case_insensitive_fs(
+                Path(brain_src["path"]).resolve()
+            )
+        except OSError:
+            brain_case_insensitive = True
+    core._require_left_out_restorable(
+        guard,
+        remote_manifest,
+        backend,
+        device_id,
+        passphrase,
+        memory_kb,
+        max_file_size=max_file_size,
+        own_snapshot_available=fetch.is_ok and not fetch.conflict_copies_only,
+        case_insensitive=brain_case_insensitive,
     )
     core.stamp_left_out(guard, remote_manifest, fetch.manifest if fetch.is_ok else None)
 

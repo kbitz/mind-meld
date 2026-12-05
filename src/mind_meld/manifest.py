@@ -39,7 +39,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, NoReturn
 
-from mind_meld import fsutil, projectid
+from mind_meld import config, fsutil, projectid
 from mind_meld.errors import (
     ManifestError,
     SnapshotChanged,
@@ -92,6 +92,7 @@ NESTED_REPO_SKIP_REASON = "nested git repository"
 UNPLACEABLE_SKIP_REASON = projectid.UNPLACEABLE_SKIP_REASON
 CLAUDE_SOURCE_NAME = "claude"
 CODEX_MEMORY_SOURCE_NAME = "codex-memory"
+AGY_BRAIN_SOURCE_NAME = "agy-brain"
 CODEX_MEMORY_DIRS: tuple[str, ...] = ("memories_v2", "memories")
 _CODEX_MEMORY_TOP_FILES: tuple[str, ...] = ("memory_summary.md", "MEMORY.md")
 _CODEX_MEMORY_ROLLOUT_DIR = "rollout_summaries"
@@ -332,6 +333,8 @@ def scan_roots(src: dict) -> list[str]:
         return ["memory"]
     if kind == "codex-memory":
         return []
+    if kind == AGY_BRAIN_SOURCE_NAME:
+        return [""]
     roots: list[str] = []
     for entry in src.get("include_dirs") or []:
         root = str(entry).strip("/")
@@ -347,6 +350,8 @@ def scan_roots(src: dict) -> list[str]:
 
 def scan_root_for(src: dict, rel_path: str) -> str | None:
     """The scan root a manifest path lives under, or None when it is under none."""
+    if src.get("type") == AGY_BRAIN_SOURCE_NAME:
+        return "" if agy_brain_path_allowed(rel_path) else None
     files = set(src.get("include_files") or [])
     whole_root = any(Path(entry) == Path(".") for entry in src.get("include_dirs") or [])
     for root in scan_roots(src):
@@ -2961,6 +2966,250 @@ def walk_codex_memory_source(
     return files
 
 
+def agy_brain_path_allowed(rel: object) -> bool:
+    """True when ``rel`` is a direct file inside one conversation folder (``<folder>/<file>``)."""
+    if not isinstance(rel, str):
+        return False
+    parts = rel.split("/")
+    if len(parts) != 2 or any(part in ("", ".", "..") for part in parts):
+        return False
+    try:
+        _validate_rel_path(rel, where=AGY_BRAIN_SOURCE_NAME)
+    except ManifestError:
+        return False
+    return True
+
+
+def walk_agy_brain_source(
+    source_config: dict[str, Any],
+    max_file_size: int = 52_428_800,
+    on_skip: Any = None,
+    *,
+    strict: bool = False,
+    holds: SourceHolds | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Walk Antigravity's ``brain/`` folder one level deep for conversation documents.
+
+    Lists ``brain/`` once and each real conversation subfolder once, collecting
+    only regular files directly inside each conversation folder. Never descends
+    into conversation subfolders (``.system_generated/``, ``scratch/``,
+    ``.user_uploaded/``, etc.), silently ignores files directly in ``brain/``,
+    and skips symlinks and nested git checkouts.
+    """
+    source_name = source_config.get("name")
+    disable_command = f"mm disable-source {config.source_toggle_name(AGY_BRAIN_SOURCE_NAME)}"
+    restore_access = f"Restore read access, or run '{disable_command}' if it should stop syncing."
+    base = Path(source_config["path"]).expanduser().resolve()
+    try:
+        base.stat()
+    except FileNotFoundError:
+        return {}
+    except OSError as e:
+        if strict:
+            raise SnapshotError(
+                snapshot_refusal(
+                    source=source_name,
+                    problem="could not be read",
+                    cause=os_error_cause(e),
+                    next_action=restore_access,
+                )
+            ) from e
+        return {}
+
+    try:
+        with os.scandir(base) as iterator:
+            top_entries = list(iterator)
+    except FileNotFoundError as e:
+        if strict:
+            raise SnapshotError(
+                snapshot_refusal(
+                    source=source_name,
+                    rel_path=_rel_or_name(base, base),
+                    problem="disappeared while being read",
+                    next_action=(
+                        f"Restore the source folder, or run '{disable_command}' "
+                        "if it should stop syncing."
+                    ),
+                )
+            ) from e
+        return {}
+    except OSError as e:
+        if strict:
+            raise SnapshotError(
+                snapshot_refusal(
+                    source=source_name,
+                    rel_path=_rel_or_name(base, base),
+                    problem="could not be enumerated",
+                    cause=os_error_cause(e),
+                    next_action=restore_access,
+                )
+            ) from e
+        return {}
+
+    top_entries.sort(key=lambda entry: entry.name)
+    collected_paths: list[Path] = []
+
+    for entry in top_entries:
+        try:
+            st = entry.stat(follow_symlinks=False)
+        except FileNotFoundError as e:
+            if strict and holds is not None and holds.candidates is not None:
+                holds.candidates.add(_rel_or_name(Path(entry.path), base))
+                continue
+            if strict:
+                raise SnapshotError(
+                    snapshot_refusal(
+                        source=source_name,
+                        rel_path=_rel_or_name(Path(entry.path), base),
+                        problem="disappeared while being read",
+                        next_action="Wait for the writer to finish, then run mm push.",
+                    )
+                ) from e
+            continue
+        except OSError as e:
+            if strict:
+                raise SnapshotError(
+                    snapshot_refusal(
+                        source=source_name,
+                        rel_path=_rel_or_name(Path(entry.path), base),
+                        problem="could not be read",
+                        cause=os_error_cause(e),
+                        next_action="Restore read access, then run mm push.",
+                    )
+                ) from e
+            continue
+
+        child_dir = Path(entry.path)
+        if stat.S_ISLNK(st.st_mode):
+            if on_skip:
+                on_skip(str(child_dir), "symlink")
+            continue
+        if not stat.S_ISDIR(st.st_mode):
+            continue
+
+        rel_dir = _rel_or_name(child_dir, base)
+        if _dir_is_policy_skipped(rel_dir, None):
+            continue
+        if _directory_is_git_repo(child_dir, base, strict=strict, source_name=source_name):
+            if on_skip:
+                on_skip(rel_dir, NESTED_REPO_SKIP_REASON)
+            continue
+
+        try:
+            with os.scandir(child_dir) as iterator:
+                sub_entries = list(iterator)
+        except FileNotFoundError as e:
+            if strict:
+                raise SnapshotError(
+                    snapshot_refusal(
+                        source=source_name,
+                        rel_path=rel_dir,
+                        problem="disappeared while being read",
+                        next_action="Wait for the writer to finish, then run mm push.",
+                    )
+                ) from e
+            continue
+        except OSError as e:
+            if strict:
+                raise SnapshotError(
+                    snapshot_refusal(
+                        source=source_name,
+                        rel_path=rel_dir,
+                        problem="could not be enumerated",
+                        cause=os_error_cause(e),
+                        next_action="Restore read access, then run mm push.",
+                    )
+                ) from e
+            continue
+
+        sub_entries.sort(key=lambda sub: sub.name)
+        for sub in sub_entries:
+            try:
+                sub_st = sub.stat(follow_symlinks=False)
+            except FileNotFoundError as e:
+                if strict and holds is not None and holds.candidates is not None:
+                    holds.candidates.add(_rel_or_name(Path(sub.path), base))
+                    continue
+                if strict:
+                    raise SnapshotError(
+                        snapshot_refusal(
+                            source=source_name,
+                            rel_path=_rel_or_name(Path(sub.path), base),
+                            problem="disappeared while being read",
+                            next_action="Wait for the writer to finish, then run mm push.",
+                        )
+                    ) from e
+                continue
+            except OSError as e:
+                if strict:
+                    raise SnapshotError(
+                        snapshot_refusal(
+                            source=source_name,
+                            rel_path=_rel_or_name(Path(sub.path), base),
+                            problem="could not be read",
+                            cause=os_error_cause(e),
+                            next_action="Restore read access, then run mm push.",
+                        )
+                    ) from e
+                continue
+
+            sub_path = Path(sub.path)
+            if stat.S_ISLNK(sub_st.st_mode):
+                if on_skip:
+                    on_skip(str(sub_path), "symlink")
+                continue
+            if stat.S_ISREG(sub_st.st_mode):
+                collected_paths.append(sub_path)
+
+    collected_paths.sort(
+        key=lambda p: str(p.relative_to(base)) if p.is_relative_to(base) else str(p)
+    )
+    files: dict[str, dict[str, Any]] = {}
+    seen: set[tuple[int, int]] = set()
+    for path in collected_paths:
+        rel_path = _rel_or_name(path, base)
+        if not agy_brain_path_allowed(rel_path):
+            continue
+        if path_has_descendant_symlink(path, base, strict=strict, source_name=source_name):
+            if on_skip:
+                on_skip(str(path), "symlink")
+            continue
+        st = _stat_collected_file(
+            path,
+            base,
+            strict=strict,
+            source_name=source_name,
+            holds=holds,
+            exclude_patterns=None,
+        )
+        if st is None:
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            if on_skip:
+                on_skip(str(path), "symlink")
+            continue
+        if _is_excluded(rel_path):
+            continue
+        identity = (st.st_dev, st.st_ino)
+        if identity in seen:
+            continue
+        seen.add(identity)
+        if result := _record_file(
+            path,
+            base,
+            max_file_size,
+            on_skip,
+            strict=strict,
+            source_name=source_name,
+            source_type=AGY_BRAIN_SOURCE_NAME,
+            holds=holds,
+        ):
+            rel, info = result
+            files[rel] = info
+
+    return files
+
+
 def walk_generic_source(
     source_config: dict[str, Any],
     max_file_size: int = 52_428_800,
@@ -3229,6 +3478,10 @@ def walk_source(
         files = walk_muse_source(source_config, max_file_size, on_skip, strict=strict, holds=holds)
     elif source_type == "codex-memory":
         files = walk_codex_memory_source(
+            source_config, max_file_size, on_skip, strict=strict, holds=holds
+        )
+    elif source_type == AGY_BRAIN_SOURCE_NAME:
+        files = walk_agy_brain_source(
             source_config, max_file_size, on_skip, strict=strict, holds=holds
         )
     elif source_type == "generic":

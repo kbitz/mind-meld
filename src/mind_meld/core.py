@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import secrets
+import shlex
 import stat
 import sys
 import threading
@@ -102,7 +103,7 @@ from mind_meld.manifest import (
     _is_excluded as _manifest_is_excluded,
 )
 from mind_meld.safety import safe_str
-from mind_meld.storage.keys import is_content_hash, manifest_key
+from mind_meld.storage.keys import blob_key, is_content_hash, manifest_key
 from mind_meld.storage.local import LocalBackend
 
 FetchStatus = Literal["ok", "missing", "corrupt"]
@@ -782,6 +783,11 @@ def _filter_excluded_paths(
             return True
         if src_name == "grok" and not _manifest_module.grok_path_allowed(rel_path):
             return True
+        if (
+            src_name == _manifest_module.AGY_BRAIN_SOURCE_NAME
+            and not _manifest_module.agy_brain_path_allowed(rel_path)
+        ):
+            return True
         if _unplaceable(src_name, rel_path) and not (
             tombstone and _kept_deletion(src_name, rel_path)
         ):
@@ -802,6 +808,10 @@ def _filter_excluded_paths(
                     _conflict_shaped(rel)
                     or _unplaceable(src_name, rel)
                     or (src_name == "grok" and not _manifest_module.grok_path_allowed(rel))
+                    or (
+                        src_name == _manifest_module.AGY_BRAIN_SOURCE_NAME
+                        and not _manifest_module.agy_brain_path_allowed(rel)
+                    )
                 ):
                     has_conflict = True
                     break
@@ -817,6 +827,10 @@ def _filter_excluded_paths(
                     _conflict_shaped(rel)
                     or (_unplaceable(tomb_src, rel) and not _kept_deletion(tomb_src, rel))
                     or (tomb_src == "grok" and not _manifest_module.grok_path_allowed(rel))
+                    or (
+                        tomb_src == _manifest_module.AGY_BRAIN_SOURCE_NAME
+                        and not _manifest_module.agy_brain_path_allowed(rel)
+                    )
                 ):
                     has_conflict = True
                     break
@@ -955,9 +969,11 @@ def _filter_disabled_sources(manifest: dict, disabled: list[str]) -> dict:
     section — empty diff = no new tombstones. Existing
     `tombstones[<disabled>:*]` keys flow through unchanged.
     """
-    disabled_set = set(disabled) - {"codex-memory"}
+    disabled_set = set(disabled) - {"codex-memory", _manifest_module.AGY_BRAIN_SOURCE_NAME}
     if "codex" in disabled_set:
         disabled_set.add("codex-memory")
+    if "agy" in disabled_set:
+        disabled_set.add(_manifest_module.AGY_BRAIN_SOURCE_NAME)
     disabled_set |= _config_module.RETIRED_SOURCE_NAMES
     current = manifest.get("sources", {})
     if not current or not any(name in disabled_set for name in current):
@@ -1011,6 +1027,7 @@ def _freeze_nested_checkout_entries(
 
 def _require_published_source_root(src_name: str, base: Path) -> None:
     """Refuse a missing or inaccessible previously published source root."""
+    toggle_name = _config_module.source_toggle_name(src_name)
     try:
         base.stat()
     except FileNotFoundError as e:
@@ -1021,7 +1038,7 @@ def _require_published_source_root(src_name: str, base: Path) -> None:
                 cause=os_error_cause(e),
                 next_action=(
                     "Restore the source folder, or run "
-                    f"'mm disable-source {src_name}' if it should stop syncing."
+                    f"'mm disable-source {toggle_name}' if it should stop syncing."
                 ),
             )
         ) from e
@@ -1033,7 +1050,7 @@ def _require_published_source_root(src_name: str, base: Path) -> None:
                 cause=os_error_cause(e),
                 next_action=(
                     "Restore read access, or run "
-                    f"'mm disable-source {src_name}' if it should stop syncing."
+                    f"'mm disable-source {toggle_name}' if it should stop syncing."
                 ),
             )
         ) from e
@@ -1163,15 +1180,15 @@ def _prove_omitted_paths_absent(
                 continue
             if st.st_size > max_file_size:
                 size_mb = st.st_size / (1024 * 1024)
+                remedy = "Raise sync.max_file_size in config.toml"
+                if src_name != manifest.AGY_BRAIN_SOURCE_NAME:
+                    remedy += " or add a precise exclude_patterns glob under this source"
                 raise SnapshotError(
                     snapshot_refusal(
                         source=src_name,
                         rel_path=rel_path,
                         problem=(f"is still present but exceeds max_file_size ({size_mb:.1f}MB)"),
-                        next_action=(
-                            "Raise sync.max_file_size in config.toml or add a "
-                            "precise exclude_patterns glob under this source, then run mm push."
-                        ),
+                        next_action=f"{remedy}, then run mm push.",
                     )
                 )
             raise SnapshotError(
@@ -1562,16 +1579,19 @@ class MintGuard:
             return ""
         clauses = []
         for (src, root), folder in self.folders.items():
+            count = self.root_counts[(src, root)]
+            if not count:
+                continue
             reason = self.reasons[src][root]
             state = "cannot be read" if reason == "unreadable" else f"is {reason}"
             remedy = (
                 "restore read access" if reason == "unreadable" else "run mm pull to restore them"
             )
             clauses.append(
-                f"{_count(self.root_counts[(src, root)], 'file', 'files')} left out because "
+                f"{_count(count, 'file', 'files')} left out because "
                 f"{safe_str(folder)} {state}; {remedy}"
             )
-        return "; ".join(clauses) + "."
+        return "; ".join(clauses) + "." if clauses else ""
 
 
 def compute_mint_guard(
@@ -2572,6 +2592,125 @@ def _recover_prior_manifest(
         "erase this device's deletion records across your fleet." + suffix
     )
     return None  # unreachable; _error raises
+
+
+def _require_left_out_restorable(
+    guard: MintGuard,
+    prior: dict | None,
+    backend: LocalBackend,
+    device_id: str,
+    passphrase: str,
+    memory_kb: int,
+    *,
+    max_file_size: int,
+    own_snapshot_available: bool,
+    case_insensitive: bool = False,
+) -> None:
+    """Keep the last published brain documents unless ordinary pull can restore them."""
+    source = manifest.AGY_BRAIN_SOURCE_NAME
+    missing = guard.left_out.get(source)
+    if not missing or prior is None:
+        return
+
+    try:
+        inventory = _devices_module.inventory_devices(backend)
+    except (OSError, MindMeldError):
+        inventory = _devices_module.DeviceInventory()
+    pullable_peers = {device["device_id"] for device in inventory.valid} - {device_id}
+    peer_manifests = {}
+    # Like pull, read deletion records from recently vanished device entries
+    # but only use registered peers for file recovery.
+    for peer_id in sorted(pullable_peers.union(inventory.vanished) - {device_id}):
+        with suppress(OSError, MindMeldError):
+            fetched = _fetch_remote_manifest(backend, peer_id, passphrase, memory_kb)
+            if fetched.is_ok and fetched.manifest is not None:
+                peer_manifests[peer_id] = fetched.manifest
+
+    manifests = {**peer_manifests, device_id: prior}
+    tombstones = collect_tombstones(list(manifests), manifests.get)
+    prior_files = prior["sources"][source]["files"]
+    settled_deletions = {
+        rel
+        for rel in missing
+        if is_content_hash(digest := prior_files[rel].get("sha256"))
+        and tombstones.get(f"{source}:{rel}", {}).get("sha256") == digest
+    }
+    unverified = missing - settled_deletions
+    # Keep the omission out of the content diff and omit its recovery notice.
+    guard.root_counts[(source, "")] -= len(settled_deletions)
+    dropped_by_case: set[str] = set()
+    if case_insensitive and unverified:
+        seen_by_fold: dict[str, set[str]] = {}
+        for peer_id, peer in peer_manifests.items():
+            if peer_id not in pullable_peers:
+                continue
+            for rel_path in peer.get("sources", {}).get(source, {}).get("files", {}):
+                if manifest.agy_brain_path_allowed(rel_path) and not manifest._is_excluded(
+                    rel_path
+                ):
+                    seen_by_fold.setdefault(rel_path.casefold(), set()).add(rel_path)
+        for paths in seen_by_fold.values():
+            if len(paths) > 1:
+                dropped_by_case.update(sorted(paths)[1:])
+    for peer_id, peer in peer_manifests.items():
+        if peer_id not in pullable_peers:
+            continue
+        peer_files = peer.get("sources", {}).get(source, {}).get("files", {})
+        for rel in sorted(unverified.intersection(peer_files)):
+            if (
+                rel in dropped_by_case
+                or not manifest.agy_brain_path_allowed(rel)
+                or manifest._is_excluded(rel)
+                or is_tombstoned(source, rel, tombstones)
+            ):
+                continue
+            info = prior_files[rel]
+            digest = info.get("sha256")
+            size = info.get("size")
+            if (
+                not is_content_hash(digest)
+                or peer_files[rel].get("sha256") != digest
+                or type(size) is not int
+                or not 0 <= size <= max_file_size
+            ):
+                continue
+            try:
+                # Allow for gzip overhead and the encryption envelope.
+                encrypted = backend.get_bounded(
+                    blob_key(peer_id, digest), max_bytes=2 * size + 65_536
+                )
+                data = crypto.decrypt(
+                    encrypted, passphrase, memory_kb=memory_kb, max_plaintext_bytes=size
+                )
+            except (OSError, MindMeldError, ValueError):
+                continue
+            if hashlib.sha256(data).hexdigest() == digest:
+                unverified.remove(rel)
+        if not unverified:
+            break
+
+    if not unverified:
+        return
+    suppressed = {
+        rel
+        for rel in unverified
+        if rel in dropped_by_case or is_tombstoned(source, rel, tombstones)
+    }
+    next_action = "Restore the documents from a recovery copy or backup, then run mm push."
+    if own_snapshot_available and unverified - suppressed:
+        command = f"mm pull --from {shlex.quote(device_id)} --source {source}"
+        next_action = f"Recover from this device's published snapshot with '{command}'."
+        if suppressed:
+            next_action += " Restore any remaining documents from a recovery copy or backup."
+    raise SnapshotError(
+        snapshot_refusal(
+            source=source,
+            rel_path=next(iter(unverified)) if len(unverified) == 1 else None,
+            problem=f"has {_count(len(unverified), 'omitted document', 'omitted documents')} "
+            "with no verified peer copy",
+            next_action=next_action,
+        )
+    )
 
 
 def _collect_peer_tombstones(

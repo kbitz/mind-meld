@@ -42,8 +42,10 @@ DETAIL_LINES = {
         "Run: mm disable-source muse",
     ],
     "agy": [
-        "Syncs ~/.gemini/config skills/, rules/, AGENTS.md, and GEMINI.md. "
-        "Session databases and settings are not synced.",
+        "Syncs ~/.gemini/config skills/, rules/, AGENTS.md, and GEMINI.md, "
+        "and the files directly inside each ~/.gemini/antigravity-cli/brain "
+        "conversation folder. Session databases, settings, transcripts, scratch "
+        "files and uploads are not synced.",
         "Reads completed model-step token totals from local Antigravity "
         "session databases. Prompts never leave this device.",
         "Run: mm disable-source agy",
@@ -496,3 +498,47 @@ def test_reconfigure_drops_stale_codex_memory_entry_and_disabled_name(cfg, tmp_p
     assert not any(s["name"] == "codex-memory" for s in after["sync"]["sources"])
     assert "codex-memory" not in after["sync"]["disabled_sources"]
     assert "gstack" in after["sync"]["disabled_sources"]
+
+
+@pytest.mark.parametrize("command", ["enable-source", "disable-source"])
+def test_agy_brain_toggle_redirects_to_agy_without_mutating_config(cfg, command):
+    before = cfg.read_bytes()
+    result = runner.invoke(app, [command, "agy-brain"])
+    assert result.exit_code == 0, result.output
+    assert f"mm {command} agy" in result.output
+    assert cfg.read_bytes() == before
+
+
+def test_sources_shows_agy_brain_row_with_own_path_following_agy_toggle(cfg, tmp_path, monkeypatch):
+    agy_dir = tmp_path / "agy-config"
+    agy_dir.mkdir()
+    (agy_dir / "AGENTS.md").write_text("# agents\n")
+    brain_dir = tmp_path / "agy-brain"
+    (brain_dir / "conv-1").mkdir(parents=True)
+    (brain_dir / "conv-1" / "spec-draft.md").write_text("# spec\n")
+    monkeypatch.setattr(config, "DEFAULT_AGY_BRAIN_DIR", str(brain_dir))
+
+    agy_src = config.get_default_source("agy")
+    assert agy_src is not None
+    agy_src["path"] = str(agy_dir)
+    on_disk = _on_disk(cfg)
+    on_disk["sync"]["sources"].append(agy_src)
+    config.save_config(on_disk, cfg)
+
+    enabled_res = runner.invoke(app, ["sources"], env={"COLUMNS": "240"})
+    assert enabled_res.exit_code == 0, enabled_res.output
+    rows = _source_rows(enabled_res.stdout)
+    assert "agy-brain" in rows
+    assert rows["agy-brain"][1] == str(brain_dir)
+    assert rows["agy-brain"][2] == "agy-brain"
+    assert rows["agy-brain"][3] == "Y"
+    assert rows["agy-brain"][4] == "1"
+
+    on_disk["sync"]["disabled_sources"] = ["agy"]
+    config.save_config(on_disk, cfg)
+    disabled_res = runner.invoke(app, ["sources"], env={"COLUMNS": "240"})
+    assert disabled_res.exit_code == 0, disabled_res.output
+    rows_after = _source_rows(disabled_res.stdout)
+    assert "agy-brain" in rows_after
+    assert rows_after["agy-brain"][1] == str(brain_dir)
+    assert rows_after["agy-brain"][3] == "N"

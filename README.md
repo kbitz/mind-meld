@@ -192,6 +192,8 @@ If `/retro-fleet` looks empty or out of date, check `command -v mm` and `mm --ve
 
 To roll back to a release that supports your shared folder's format, run `UV_VENV_CLEAR=1 pipx install --force git+https://github.com/kbitz/mind-meld.git@vX.Y.Z`. It stays pinned until you run `mm update`. If you use `/retro-fleet`, move `~/.local/share/mind-meld/agent-skills/retro-fleet` aside as a backup, then run `mm install-skills` to install the matching skill.
 
+With the `agy` source enabled, Antigravity's conversation documents (the files directly inside each `~/.gemini/antigravity-cli/brain/<conversation>/` folder) now sync automatically alongside `~/.gemini/config` with no config change needed.
+
 `mm pull` no longer refuses machines whose last push came from an mm older than
 0.9.2 and still refuses an unreadable device record. `mm pull` and `mm resolve`
 no longer rename pre-v0.9.2 conflict copies. `mm conflicts` drops the Mode column,
@@ -259,6 +261,10 @@ mm push
 ```
 
 If many files were deleted by mistake, pause manual pulls and remove the `mm autopull` line from the other machines' agent instructions. Restore and push on the origin, then wait for the new manifest to reach each peer's shared folder. Resume pulls and hooks once `mm pull --dry-run --verbose` on each peer shows none of those deletions. Save recovery copies you still need before `mm gc` or a later pull clears copies older than 30 days.
+
+Pruning old Antigravity conversations on one machine removes their synced documents from every other machine at its next `mm pull`, keeping a 30-day recovery copy on each peer. To restore one on the machine that pruned it, use the same recipe above with `source_name=agy-brain`, `source_dir="$HOME/.gemini/antigravity-cli/brain"`, and `copy_path` / `origin_path` set to `<conversation-id>/<filename>` (for example, `11111111-2222-3333-4444-555555555555/spec-draft.md`), then run `mm push`.
+
+If the whole Antigravity `brain/` folder was recreated, any omitted document version that still needs recovery must be available from a peer. Otherwise `mm push` keeps the previous snapshot. Use the recovery command printed by push to pull directly from this device's published snapshot when available.
 
 <a id="history-database"></a>
 ### History database (state.db)

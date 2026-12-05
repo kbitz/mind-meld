@@ -38,7 +38,7 @@ from mind_meld.config import (
 )
 from mind_meld.consoles import console
 from mind_meld.errors import ConfigError
-from mind_meld.manifest import CODEX_MEMORY_SOURCE_NAME, walk_source
+from mind_meld.manifest import AGY_BRAIN_SOURCE_NAME, CODEX_MEMORY_SOURCE_NAME, walk_source
 from mind_meld.manifest import _is_excluded as _manifest_is_excluded
 from mind_meld.safety import safe_str, safe_terminal_str
 
@@ -94,7 +94,7 @@ def sources() -> None:
             excluded_display = "—"
         if src["name"] == "codex":
             kept += codex_memory_kept
-        is_disabled = src["name"] in disabled_set
+        is_disabled = _config_module.source_toggle_name(src["name"]) in disabled_set
         enabled_display = "[red]N[/red]" if is_disabled else "[green]Y[/green]"
         # Dim the row's data columns when disabled to make the state
         # obvious at a glance.
@@ -174,11 +174,17 @@ def _record_seen(names: list[str]) -> None:
 
 def disable_source(name: str, *, force: bool = False) -> None:
     """Disable a sync source on this device only."""
-    config = core._get_config(read_only=name == CODEX_MEMORY_SOURCE_NAME)
+    config = core._get_config(read_only=name in (CODEX_MEMORY_SOURCE_NAME, AGY_BRAIN_SOURCE_NAME))
     if name == CODEX_MEMORY_SOURCE_NAME:
         core._notice(
             "Codex memory follows the 'codex' source.",
             fix="mm disable-source codex",
+        )
+        return
+    if name == AGY_BRAIN_SOURCE_NAME:
+        core._notice(
+            "Antigravity conversation documents follow the 'agy' source.",
+            fix="mm disable-source agy",
         )
         return
     try:
@@ -229,11 +235,17 @@ def _print_grok_enable_notes() -> None:
 
 def enable_source(name: str, *, force: bool = False) -> None:
     """Enable a sync source on this device."""
-    config = core._get_config(read_only=name == CODEX_MEMORY_SOURCE_NAME)
+    config = core._get_config(read_only=name in (CODEX_MEMORY_SOURCE_NAME, AGY_BRAIN_SOURCE_NAME))
     if name == CODEX_MEMORY_SOURCE_NAME:
         core._notice(
             "Codex memory follows the 'codex' source.",
             fix="mm enable-source codex",
+        )
+        return
+    if name == AGY_BRAIN_SOURCE_NAME:
+        core._notice(
+            "Antigravity conversation documents follow the 'agy' source.",
+            fix="mm enable-source agy",
         )
         return
     try:
@@ -335,8 +347,11 @@ def enable_source(name: str, *, force: bool = False) -> None:
         )
     elif name == "agy":
         console.print(
-            "[dim]Syncs ~/.gemini/config skills/, rules/, AGENTS.md, and GEMINI.md. "
-            "Session databases and settings are not synced.[/dim]"
+            "[dim]Syncs ~/.gemini/config skills/, rules/, AGENTS.md, and GEMINI.md, "
+            "and the files directly inside each ~/.gemini/antigravity-cli/brain "
+            "conversation folder. Session databases, settings, transcripts, scratch "
+            "files and uploads are not synced.[/dim]",
+            soft_wrap=True,
         )
         console.print(
             "[dim]Reads completed model-step token totals from local Antigravity "

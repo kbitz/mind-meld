@@ -1453,17 +1453,21 @@ def _apply_incoming_file(
     fsutil.refuse_real_state_write_under_pytest(local_path)
     try:
         if not local_path.parent.is_dir():
-            ancestor = _first_existing_ancestor(local_path.parent)
-            if not ancestor.is_dir():
-                raise NotADirectoryError(errno.ENOTDIR, "Not a directory", str(ancestor))
             # Create one component at a time so a later failure still
             # registers every directory that landed (including the parent
             # of the topmost new ancestor) for fsync.
-            missing: list[Path] = []
-            current = local_path.parent
-            while current != ancestor:
-                missing.append(current)
-                current = current.parent
+            if reporter.src_name == manifest.AGY_BRAIN_SOURCE_NAME:
+                # Only Antigravity creates brain/, including if it disappears mid-pull.
+                missing = [local_path.parent]
+            else:
+                ancestor = _first_existing_ancestor(local_path.parent)
+                if not ancestor.is_dir():
+                    raise NotADirectoryError(errno.ENOTDIR, "Not a directory", str(ancestor))
+                missing = []
+                current = local_path.parent
+                while current != ancestor:
+                    missing.append(current)
+                    current = current.parent
             for directory in reversed(missing):
                 directory.mkdir(exist_ok=True)
                 reporter.created_ancestor(directory)
@@ -4190,6 +4194,10 @@ def _pull_core(
             }
             for src_cfg in pull_sources
         }
+        agy_brain = manifest.AGY_BRAIN_SOURCE_NAME
+        agy_brain_unavailable = agy_brain not in local_sources_map and any(
+            src_cfg["name"] == agy_brain for src_cfg in pull_resolution.selected
+        )
 
         all_devices, pull_targets = _select_devices(backend, my_device_id, from_device, inventory)
         registered_ids = {my_device_id, *inventory.vanished, *(d["device_id"] for d in all_devices)}
@@ -4368,6 +4376,11 @@ def _pull_core(
             if m is None:
                 filtered_cache[did] = None
                 continue
+            if agy_brain_unavailable and agy_brain in m.get("sources", {}):
+                # A selected source with no local brain folder waits quietly.
+                peer_sources = dict(m["sources"])
+                del peer_sources[agy_brain]
+                m = {**m, "sources": peer_sources}
             if did != my_device_id:
                 m, refused = manifest.confine_codex_memory(m, did)
                 if refused:

@@ -584,6 +584,7 @@ def _isolate_host_usage(monkeypatch, tmp_path) -> None:
     function itself (``host_usage.read_codex_usage`` and friends), which is
     also what keeps them off real host logs.
     """
+    from mind_meld import config as _config
     from mind_meld import host_usage as _host_usage
     from mind_meld.hosts import codex as _codex_host
     from mind_meld.hosts import grok as _grok_host
@@ -602,6 +603,9 @@ def _isolate_host_usage(monkeypatch, tmp_path) -> None:
         _host_usage, "AGY_CONVERSATIONS_PATH", root / "gemini" / "antigravity-cli" / "conversations"
     )
     monkeypatch.setattr(_host_usage, "AGY_CACHE_PATH", root / "agy-host-tokens.json")
+    monkeypatch.setattr(
+        _config, "DEFAULT_AGY_BRAIN_DIR", str(root / "gemini" / "antigravity-cli" / "brain")
+    )
 
 
 @pytest.fixture(autouse=True)

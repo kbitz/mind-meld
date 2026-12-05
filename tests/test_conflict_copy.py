@@ -5894,3 +5894,67 @@ class TestLeftoverPreInversionCopies173A:
         out = capsys.readouterr().out
         assert f"local  ({canonical.name})" in out
         assert f"remote ({v1_copy.name})" in out
+
+
+class TestAgyBrainConflictDiscovery174A:
+    def test_synced_scan_dirs_lists_real_conversation_folders_only(self, tmp_path: Path) -> None:
+        brain = tmp_path / "brain"
+        conv_a = brain / "conv-a"
+        (conv_a / ".system_generated").mkdir(parents=True)
+        conv_b = brain / "conv-b"
+        conv_b.mkdir()
+        (brain / "stray.md").write_text("stray")
+
+        outside = tmp_path / "outside-conv"
+        outside.mkdir()
+        (brain / "linked-conv").symlink_to(outside, target_is_directory=True)
+
+        src_cfg = {"name": "agy-brain", "type": "agy-brain", "path": str(brain)}
+        dirs = resolveflow._synced_scan_dirs(src_cfg, brain.resolve())
+        assert dirs == [conv_a.resolve(), conv_b.resolve()]
+
+    def test_find_conflict_files_uses_depth_zero_glob_and_never_calls_rglob(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        brain = tmp_path / "brain"
+        conv = brain / "conv-1"
+        sub = conv / ".system_generated"
+        sub.mkdir(parents=True)
+
+        canonical = conv / "spec-draft.md"
+        canonical.write_text("local")
+        sidecar = conv / "spec-draft.sync-conflict-20261204-120000-devA1234.md"
+        sidecar.write_text("remote")
+        nested_sidecar = sub / "step.sync-conflict-20261204-120000-devA1234.md"
+        nested_sidecar.write_text("nested")
+
+        src_cfg = {"name": "agy-brain", "type": "agy-brain", "path": str(brain)}
+        monkeypatch.setattr(resolveflow, "_conflict_sources", lambda _cfg: [src_cfg])
+
+        def forbid_rglob(self, *_args, **_kwargs):
+            raise AssertionError("Path.rglob must never be called for agy-brain")
+
+        monkeypatch.setattr(Path, "rglob", forbid_rglob)
+
+        hits = resolveflow._find_conflict_files({"sync": {}})
+        assert len(hits) == 1
+        src_name, hit_sidecar, hit_canonical = hits[0]
+        assert src_name == "agy-brain"
+        assert hit_sidecar.resolve() == sidecar.resolve()
+        assert hit_canonical is not None and hit_canonical.resolve() == canonical.resolve()
+
+    def test_promote_target_will_sync_allows_direct_doc_and_rejects_nested(
+        self, tmp_path: Path
+    ) -> None:
+        brain = tmp_path / "brain"
+        conv = brain / "conv-1"
+        (conv / ".system_generated").mkdir(parents=True)
+        src_cfg = {"name": "agy-brain", "type": "agy-brain", "path": str(brain)}
+
+        direct = conv / "spec-draft.from-devA1234-20261204-120000.md"
+        nested = conv / ".system_generated" / "spec-draft.from-devA1234-20261204-120000.md"
+        assert resolveflow._promote_target_will_sync(src_cfg, direct) is True
+        assert resolveflow._promote_target_will_sync(src_cfg, nested) is False
+        (conv / ".git").mkdir()
+        (conv / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+        assert resolveflow._promote_target_will_sync(src_cfg, direct) is False

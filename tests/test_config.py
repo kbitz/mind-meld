@@ -3728,3 +3728,198 @@ class TestCodexMemoryFoldResolutionAndMigration:
         reloaded = load_config(cfg_path)
         assert [s["name"] for s in reloaded["sync"]["sources"]] == ["codex"]
         assert reloaded["sync"]["disabled_sources"] == ["opencode"]
+
+
+class TestAgyBrainConfigValidation174A:
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            {"name": "agy-brain", "path": "~/.gemini/antigravity-cli/brain", "type": "generic"},
+            {
+                "name": "custom-brain",
+                "path": "~/.gemini/antigravity-cli/brain",
+                "type": "agy-brain",
+            },
+            {"name": "agy-brain", "path": "~/.gemini/antigravity-cli/brain", "type": "agy-brain"},
+        ],
+        ids=["name-only", "type-only", "full"],
+    )
+    def test_rejects_direct_agy_brain_source_entry(self, entry):
+        with pytest.raises(ConfigError) as exc_info:
+            _validate(
+                {
+                    "device": {"id": "dev-a", "name": "Mac A"},
+                    "storage": {"path": "/tmp/store"},
+                    "sync": {"sources": [entry]},
+                }
+            )
+        msg = str(exc_info.value)
+        assert "agy" in msg
+        assert "config.toml" in msg
+
+
+class TestAgyBrainDerivationAndBoundaries174A:
+    def test_explicit_agy_derives_agy_brain_without_mutating_config(self, tmp_path, monkeypatch):
+        from mind_meld import config as config_mod
+        from mind_meld import core
+
+        agy_dir = tmp_path / "agy-config"
+        agy_dir.mkdir()
+        brain_dir = tmp_path / "agy-brain"
+        brain_dir.mkdir()
+        monkeypatch.setattr(config_mod, "DEFAULT_AGY_BRAIN_DIR", str(brain_dir))
+
+        agy_src = get_default_source("agy")
+        assert agy_src is not None
+        agy_src["path"] = str(agy_dir)
+        cfg_path = tmp_path / "config.toml"
+        save_config(
+            {
+                "device": {"id": "dev-a", "name": "Mac A"},
+                "storage": {"path": str(tmp_path / "store")},
+                "sync": {"sources": [agy_src]},
+            },
+            cfg_path,
+        )
+        before_bytes = cfg_path.read_bytes()
+        loaded = load_config(cfg_path)
+
+        res = resolve_sources(loaded)
+        by_name = {s["name"]: s for s in res.selected}
+        assert "agy-brain" in by_name
+        assert by_name["agy-brain"] == {
+            "name": "agy-brain",
+            "path": str(brain_dir),
+            "type": "agy-brain",
+        }
+        assert any(s["name"] == "agy-brain" for s in res.available)
+        assert cfg_path.read_bytes() == before_bytes
+        assert "agy-brain" not in core._config_missing_recommended_excludes(loaded)
+        assert get_default_source("agy-brain") is None
+        assert "agy-brain" not in OPT_IN_SOURCE_NAMES
+        assert all(s["name"] != "agy-brain" for s in DEFAULT_SOURCES)
+
+    def test_disabled_agy_resolves_neither(self, tmp_path, monkeypatch):
+        from mind_meld import config as config_mod
+
+        agy_dir = tmp_path / "agy-config"
+        agy_dir.mkdir()
+        brain_dir = tmp_path / "agy-brain"
+        brain_dir.mkdir()
+        monkeypatch.setattr(config_mod, "DEFAULT_AGY_BRAIN_DIR", str(brain_dir))
+
+        agy_src = get_default_source("agy")
+        assert agy_src is not None
+        agy_src["path"] = str(agy_dir)
+        cfg = {"sync": {"sources": [agy_src], "disabled_sources": ["agy"]}}
+        res = resolve_sources(cfg)
+        assert [s["name"] for s in res.selected] == []
+        assert [s["name"] for s in res.available] == []
+
+    def test_no_agy_resolves_no_agy_brain(self, tmp_path, monkeypatch):
+        from mind_meld import config as config_mod
+
+        brain_dir = tmp_path / "agy-brain"
+        brain_dir.mkdir()
+        monkeypatch.setattr(config_mod, "DEFAULT_AGY_BRAIN_DIR", str(brain_dir))
+        claude_dir = tmp_path / "claude"
+        claude_dir.mkdir()
+
+        cfg = {"sync": {"sources": [{"name": "claude", "path": str(claude_dir), "type": "claude"}]}}
+        res = resolve_sources(cfg)
+        assert "agy-brain" not in [s["name"] for s in res.selected]
+        assert "agy-brain" not in [s["name"] for s in res.available]
+
+    def test_missing_brain_is_selected_but_unavailable_strict_and_non_strict(
+        self, tmp_path, monkeypatch
+    ):
+        from mind_meld import config as config_mod
+
+        agy_dir = tmp_path / "agy-config"
+        agy_dir.mkdir()
+        missing_brain = tmp_path / "missing-brain"
+        monkeypatch.setattr(config_mod, "DEFAULT_AGY_BRAIN_DIR", str(missing_brain))
+
+        agy_src = get_default_source("agy")
+        assert agy_src is not None
+        agy_src["path"] = str(agy_dir)
+        cfg = {"sync": {"sources": [agy_src]}}
+
+        for strict in (False, True):
+            res = resolve_sources(cfg, strict=strict)
+            assert "agy-brain" in [s["name"] for s in res.selected]
+            assert "agy-brain" not in [s["name"] for s in res.available]
+
+    def test_legacy_non_explicit_config_resolves_no_agy_brain(self, tmp_path, monkeypatch):
+        from mind_meld import config as config_mod
+
+        brain_dir = tmp_path / "agy-brain"
+        brain_dir.mkdir()
+        monkeypatch.setattr(config_mod, "DEFAULT_AGY_BRAIN_DIR", str(brain_dir))
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
+        monkeypatch.setenv("HOME", str(tmp_path))
+        (tmp_path / ".claude").mkdir()
+
+        res = resolve_sources({"sync": {}})
+        assert "agy-brain" not in [s["name"] for s in res.selected]
+
+    def test_filter_disabled_sources_translates_agy_and_ignores_stale_agy_brain(self):
+        from mind_meld import core
+
+        m = {
+            "sources": {
+                "agy": {"files": {"AGENTS.md": {"sha256": "a" * 64}}},
+                "agy-brain": {"files": {"conv-1/spec.md": {"sha256": "b" * 64}}},
+                "claude": {"files": {"projects/p/memory/m.md": {"sha256": "c" * 64}}},
+            },
+            "tombstones": {
+                "agy-brain:conv-1/old.md": {"deleted_at": "2026-12-04T00:00:00Z"},
+            },
+        }
+        # Stale agy-brain entry alone does nothing.
+        stale = core._filter_disabled_sources(m, ["agy-brain"])
+        assert set(stale["sources"]) == {"agy", "agy-brain", "claude"}
+        assert "agy-brain:conv-1/old.md" in stale["tombstones"]
+
+        # Disabling agy strips both agy and agy-brain while preserving tombstones.
+        disabled = core._filter_disabled_sources(m, ["agy"])
+        assert set(disabled["sources"]) == {"claude"}
+        assert "agy-brain:conv-1/old.md" in disabled["tombstones"]
+
+    def test_filter_excluded_paths_confines_agy_brain_files_and_tombstones(self):
+        from mind_meld import core
+
+        m = {
+            "sources": {
+                "agy-brain": {
+                    "files": {
+                        "conv-1/spec-draft.md": {"sha256": "1" * 64},
+                        "stray.md": {"sha256": "2" * 64},
+                        "conv-1/.system_generated/big.bin": {"sha256": "3" * 64},
+                    }
+                }
+            },
+            "tombstones": {
+                "agy-brain:conv-1/deleted.md": {"deleted_at": "2026-12-04T00:00:00Z"},
+                "agy-brain:stray.md": {"deleted_at": "2026-12-04T00:00:00Z"},
+                "agy-brain:conv-1/scratch/tmp.md": {"deleted_at": "2026-12-04T00:00:00Z"},
+            },
+        }
+        filtered = core._filter_excluded_paths(m, {})
+        assert set(filtered["sources"]["agy-brain"]["files"]) == {"conv-1/spec-draft.md"}
+        assert set(filtered["tombstones"]) == {"agy-brain:conv-1/deleted.md"}
+
+    @pytest.mark.parametrize(
+        ("name", "expected"),
+        [
+            ("codex-memory", "codex"),
+            ("agy-brain", "agy"),
+            ("agy", "agy"),
+            ("claude", "claude"),
+            ("custom", "custom"),
+        ],
+    )
+    def test_source_toggle_name(self, name, expected):
+        from mind_meld import config as config_mod
+
+        assert config_mod.source_toggle_name(name) == expected

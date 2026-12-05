@@ -18475,3 +18475,501 @@ def test_autopush_stays_quiet_with_grown_usage_171a(capture61, monkeypatch):
     assert res.exit_code == 0
     assert res.stdout == ""
     assert res.stderr == ""
+
+
+class TestAgyBrainSync174A:
+    """End-to-end push, pull, deletion, disable, anchor guard, and conflict for agy-brain."""
+
+    CONV_ID = "11111111-2222-3333-4444-555555555555"
+
+    def _make_agy_config(self, tmp_path, storage_dir, agy_dir, device_id, device_name):
+        agy_src = config_module.get_default_source("agy")
+        assert agy_src is not None
+        agy_src["path"] = str(agy_dir)
+        config_path = tmp_path / f"config_{device_id}.toml"
+        cfg = {
+            "device": {"id": device_id, "name": device_name},
+            "storage": {"path": str(storage_dir)},
+            "sync": {
+                "max_file_size": 52_428_800,
+                "sources": [agy_src],
+            },
+            "crypto": {"argon2_memory_kb": MEMORY_KB},
+        }
+        save_config(cfg, config_path)
+        return config_path
+
+    def _bootstrap(self, storage_dir):
+        backend = LocalBackend(storage_dir)
+        bootstrap_crypto_init(backend, PASSPHRASE, argon2_memory_kb=MEMORY_KB)
+        return backend
+
+    def _activate(self, monkeypatch, config_path, brain_dir):
+        monkeypatch.setattr("mind_meld.config.CONFIG_PATH", config_path)
+        monkeypatch.setattr("mind_meld.config.DEFAULT_AGY_BRAIN_DIR", str(brain_dir))
+
+    def _setup_two_machines(self, tmp_path, monkeypatch):
+        storage_dir = tmp_path / "storage"
+        agy_a = tmp_path / "machine_a" / ".gemini" / "config"
+        agy_b = tmp_path / "machine_b" / ".gemini" / "config"
+        brain_a = tmp_path / "machine_a" / ".gemini" / "antigravity-cli" / "brain"
+        brain_b = tmp_path / "machine_b" / ".gemini" / "antigravity-cli" / "brain"
+        agy_a.mkdir(parents=True)
+        agy_b.mkdir(parents=True)
+        (agy_a / "AGENTS.md").write_text("# agents\n")
+        conv_a = brain_a / self.CONV_ID
+        (conv_a / ".system_generated" / "steps").mkdir(parents=True)
+        brain_b.mkdir(parents=True)
+
+        (conv_a / "spec-draft.md").write_text("# Spec v1\n")
+        (conv_a / "pass3.diff").write_text("--- a\n+++ b\n")
+        (brain_a / "stray.md").write_text("stray\n")
+        (conv_a / ".system_generated" / "steps" / "big.bin").write_bytes(b"secret-step")
+        outside = tmp_path / "outside.md"
+        outside.write_text("outside\n")
+        (conv_a / "linked.md").symlink_to(outside)
+
+        backend = self._bootstrap(storage_dir)
+        register_device(backend, "dev-a", "A")
+        register_device(backend, "dev-b", "B")
+
+        config_a = self._make_agy_config(tmp_path, storage_dir, agy_a, "dev-a", "A")
+        config_b = self._make_agy_config(tmp_path, storage_dir, agy_b, "dev-b", "B")
+        monkeypatch.setenv("MINDMELD_PASSPHRASE", PASSPHRASE)
+
+        return backend, storage_dir, config_a, config_b, brain_a, brain_b
+
+    def _decrypt_manifest(self, backend, device_id):
+        return load_manifest(
+            decrypt(
+                backend.get(f"manifests/{device_id}/manifest.json.enc"),
+                PASSPHRASE,
+                memory_kb=MEMORY_KB,
+            )
+        )
+
+    def test_push_pull_single_and_folder_deletions_with_recovery_copies(
+        self, tmp_path, monkeypatch
+    ):
+        """T5(a), T5(b), T5(c): sync top-level brain docs, delete one doc, delete whole folder."""
+        from mind_meld import statedb
+
+        backend, _, config_a, config_b, brain_a, brain_b = self._setup_two_machines(
+            tmp_path, monkeypatch
+        )
+
+        # (a) A pushes; manifest holds only the two top-level regular docs;
+        # B pulls and creates the conversation folder.
+        self._activate(monkeypatch, config_a, brain_a)
+        pushed = runner.invoke(app, ["push"])
+        assert pushed.exit_code == 0, pushed.output
+        manifest_a = self._decrypt_manifest(backend, "dev-a")
+        assert set(manifest_a["sources"]["agy-brain"]["files"]) == {
+            f"{self.CONV_ID}/spec-draft.md",
+            f"{self.CONV_ID}/pass3.diff",
+        }
+
+        self._activate(monkeypatch, config_b, brain_b)
+        pulled = runner.invoke(app, ["pull"])
+        assert pulled.exit_code == 0, pulled.output
+        spec_b = brain_b / self.CONV_ID / "spec-draft.md"
+        diff_b = brain_b / self.CONV_ID / "pass3.diff"
+        assert spec_b.read_text() == "# Spec v1\n"
+        assert diff_b.read_text() == "--- a\n+++ b\n"
+        assert not (brain_b / "stray.md").exists()
+        assert not (brain_b / self.CONV_ID / ".system_generated").exists()
+        assert not (brain_b / self.CONV_ID / "linked.md").exists()
+
+        # (b) A deletes spec-draft.md and pushes; B deletes it and leaves a 0600 recovery copy.
+        spec_bytes = spec_b.read_bytes()
+        self._activate(monkeypatch, config_a, brain_a)
+        (brain_a / self.CONV_ID / "spec-draft.md").unlink()
+        assert runner.invoke(app, ["push"]).exit_code == 0
+
+        self._activate(monkeypatch, config_b, brain_b)
+        pulled_del = runner.invoke(app, ["pull"])
+        assert pulled_del.exit_code == 0, pulled_del.output
+        assert not spec_b.exists()
+        assert diff_b.exists()
+        flat = " ".join(pulled_del.output.split())
+        assert "Pull: 1 file deleted because A deleted it; copies in " in flat
+        copies = list(
+            statedb.deleted_copies_dir().glob(f"*/agy-brain/{self.CONV_ID}/spec-draft.md")
+        )
+        assert len(copies) == 1 and copies[0].read_bytes() == spec_bytes
+        assert copies[0].stat().st_mode & 0o777 == 0o600
+
+        # (c) A removes the whole conversation folder and pushes; B deletes the remaining doc.
+        diff_bytes = diff_b.read_bytes()
+        self._activate(monkeypatch, config_a, brain_a)
+        shutil.rmtree(brain_a / self.CONV_ID)
+        assert runner.invoke(app, ["push"]).exit_code == 0
+
+        self._activate(monkeypatch, config_b, brain_b)
+        pulled_dir_del = runner.invoke(app, ["pull"])
+        assert pulled_dir_del.exit_code == 0, pulled_dir_del.output
+        assert not diff_b.exists()
+        diff_copies = list(
+            statedb.deleted_copies_dir().glob(f"*/agy-brain/{self.CONV_ID}/pass3.diff")
+        )
+        assert len(diff_copies) == 1 and diff_copies[0].read_bytes() == diff_bytes
+        assert diff_copies[0].stat().st_mode & 0o777 == 0o600
+
+    def test_machine_without_brain_folder_pushes_quietly_and_pull_never_creates_brain(
+        self, tmp_path, monkeypatch
+    ):
+        """T5(d): machine C with agy enabled and no brain/ pushes quietly and never creates it."""
+        backend, storage_dir, config_a, _, brain_a, _ = self._setup_two_machines(
+            tmp_path, monkeypatch
+        )
+        self._activate(monkeypatch, config_a, brain_a)
+        assert runner.invoke(app, ["push"]).exit_code == 0
+
+        agy_c = tmp_path / "machine_c" / ".gemini" / "config"
+        agy_c.mkdir(parents=True)
+        brain_c = tmp_path / "machine_c" / ".gemini" / "antigravity-cli" / "brain"
+        register_device(backend, "dev-c", "C")
+        config_c = self._make_agy_config(tmp_path, storage_dir, agy_c, "dev-c", "C")
+
+        self._activate(monkeypatch, config_c, brain_c)
+        pushed_c = runner.invoke(app, ["push"])
+        assert pushed_c.exit_code == 0, pushed_c.output
+        assert "agy-brain" not in pushed_c.output
+        if backend.exists("manifests/dev-c/manifest.json.enc"):
+            manifest_c = self._decrypt_manifest(backend, "dev-c")
+            assert "agy-brain" not in manifest_c.get("sources", {})
+
+        for command in (["pull", "--dry-run"], ["pull"]):
+            pulled_c = runner.invoke(app, command)
+            assert pulled_c.exit_code == 0, pulled_c.output
+            assert "skipping unknown source 'agy-brain'" not in pulled_c.output
+        assert not brain_c.exists()
+
+    def test_pull_does_not_recreate_brain_removed_during_download(self, tmp_path, monkeypatch):
+        _, _, config_a, config_b, brain_a, brain_b = self._setup_two_machines(tmp_path, monkeypatch)
+        self._activate(monkeypatch, config_a, brain_a)
+        assert runner.invoke(app, ["push"]).exit_code == 0
+        self._activate(monkeypatch, config_b, brain_b)
+
+        decrypt_blob = pullflow.decrypt
+        brain_removed = False
+
+        def remove_brain_then_decrypt(*args, **kwargs):
+            nonlocal brain_removed
+            if not brain_removed:
+                brain_b.rmdir()
+                brain_removed = True
+            return decrypt_blob(*args, **kwargs)
+
+        with monkeypatch.context() as download:
+            download.setattr(pullflow, "decrypt", remove_brain_then_decrypt)
+            result = runner.invoke(app, ["pull"])
+        assert result.exit_code == 1, result.output
+        assert "cannot create folder" in result.output
+        assert not brain_b.exists()
+
+        brain_b.mkdir()
+        pulled = runner.invoke(app, ["pull"])
+        assert pulled.exit_code == 0, pulled.output
+        assert (brain_b / self.CONV_ID / "spec-draft.md").read_text() == "# Spec v1\n"
+
+    def test_document_with_literal_posix_backslash_round_trips(self, tmp_path, monkeypatch):
+        _, _, config_a, config_b, brain_a, brain_b = self._setup_two_machines(tmp_path, monkeypatch)
+        path = Path(self.CONV_ID) / r"appendix\notes.md"
+        (brain_a / path).write_text("draft appendix")
+
+        self._activate(monkeypatch, config_a, brain_a)
+        pushed = runner.invoke(app, ["push"])
+        assert pushed.exit_code == 0, pushed.output
+        self._activate(monkeypatch, config_b, brain_b)
+        pulled = runner.invoke(app, ["pull"])
+        assert pulled.exit_code == 0, pulled.output
+        assert (brain_b / path).read_text() == "draft appendix"
+
+    def test_oversized_published_document_names_only_supported_remedies(
+        self, tmp_path, monkeypatch
+    ):
+        backend, _, config_a, _, brain_a, _ = self._setup_two_machines(tmp_path, monkeypatch)
+        self._activate(monkeypatch, config_a, brain_a)
+        assert runner.invoke(app, ["push"]).exit_code == 0
+        published = backend.get("manifests/dev-a/manifest.json.enc")
+
+        config = config_module.load_config(config_a)
+        config["sync"]["max_file_size"] = 64
+        save_config(config, config_a)
+        (brain_a / self.CONV_ID / "spec-draft.md").write_text("x" * 65)
+
+        refused = runner.invoke(app, ["push"])
+        assert refused.exit_code == 1, refused.output
+        assert "sync.max_file_size" in refused.output
+        assert "exclude_patterns" not in refused.output
+        assert backend.get("manifests/dev-a/manifest.json.enc") == published
+
+    def test_disable_agy_mints_no_agy_brain_tombstones_and_peer_keeps_documents(
+        self, tmp_path, monkeypatch
+    ):
+        """T5(e): A disables agy and pushes; no agy-brain tombstones; B keeps its docs."""
+        backend, _, config_a, config_b, brain_a, brain_b = self._setup_two_machines(
+            tmp_path, monkeypatch
+        )
+        self._activate(monkeypatch, config_a, brain_a)
+        assert runner.invoke(app, ["push"]).exit_code == 0
+        self._activate(monkeypatch, config_b, brain_b)
+        assert runner.invoke(app, ["pull"]).exit_code == 0
+
+        self._activate(monkeypatch, config_a, brain_a)
+        assert runner.invoke(app, ["disable-source", "agy"]).exit_code == 0
+        # Add another enabled source so push still runs and publishes.
+        claude_a = tmp_path / "machine_a" / ".claude"
+        (claude_a / "projects" / "-Users-user-app" / "memory").mkdir(parents=True)
+        (claude_a / "projects" / "-Users-user-app" / "memory" / "m.md").write_text("m\n")
+        cfg_a = config_module.load_config(config_a)
+        cfg_a["sync"]["sources"].append({"name": "claude", "path": str(claude_a), "type": "claude"})
+        save_config(cfg_a, config_a)
+
+        assert runner.invoke(app, ["push"]).exit_code == 0
+        manifest_a = self._decrypt_manifest(backend, "dev-a")
+        assert not [k for k in manifest_a["tombstones"] if k.startswith("agy-brain:")]
+
+        self._activate(monkeypatch, config_b, brain_b)
+        assert runner.invoke(app, ["pull"]).exit_code == 0
+        assert (brain_b / self.CONV_ID / "spec-draft.md").read_text() == "# Spec v1\n"
+
+    def test_vanished_brain_refuses_push_and_recreated_brain_mints_no_tombstones(
+        self, tmp_path, monkeypatch
+    ):
+        """T5(f) & T5(g): removed brain refuses naming agy; recreated brain restores on pull."""
+        backend, _, config_a, config_b, brain_a, brain_b = self._setup_two_machines(
+            tmp_path, monkeypatch
+        )
+        self._activate(monkeypatch, config_a, brain_a)
+        assert runner.invoke(app, ["push"]).exit_code == 0
+        # B pulls and pushes so the fleet still holds the documents for restore.
+        self._activate(monkeypatch, config_b, brain_b)
+        assert runner.invoke(app, ["pull"]).exit_code == 0
+        assert runner.invoke(app, ["push"]).exit_code == 0
+
+        # (f) A removes brain/ after publishing: push exits 1 naming mm disable-source agy.
+        self._activate(monkeypatch, config_a, brain_a)
+        published_raw = backend.get("manifests/dev-a/manifest.json.enc")
+        brain_root = brain_a.resolve()
+        scandir = os.scandir
+
+        def deny_brain_listing(path):
+            if path == brain_root:
+                raise PermissionError("directory listing refused")
+            return scandir(path)
+
+        with monkeypatch.context() as scan:
+            scan.setattr(os, "scandir", deny_brain_listing)
+            denied = runner.invoke(app, ["push"])
+        assert denied.exit_code == 1, denied.output
+        assert "mm disable-source agy" in denied.output
+        assert backend.get("manifests/dev-a/manifest.json.enc") == published_raw
+
+        shutil.rmtree(brain_a)
+        refused = runner.invoke(app, ["push"])
+        assert refused.exit_code == 1, refused.output
+        assert "mm disable-source agy" in refused.output
+        assert backend.get("manifests/dev-a/manifest.json.enc") == published_raw
+
+        # (g) A recreates an empty brain/ (new anchor): push mints no agy-brain tombstone,
+        # prints the left-out line, and pull restores the documents.
+        brain_a.mkdir(parents=True)
+        # Touch AGENTS.md so push publishes a new manifest with the recreated brain/.
+        (tmp_path / "machine_a" / ".gemini" / "config" / "AGENTS.md").write_text("# agents v2\n")
+        recreated = runner.invoke(app, ["push"])
+        assert recreated.exit_code == 0, recreated.output
+        flat = " ".join(recreated.output.split())
+        assert "2 files left out because" in flat
+        assert "is new; run mm pull to restore them." in flat
+        manifest_a = self._decrypt_manifest(backend, "dev-a")
+        assert not [k for k in manifest_a["tombstones"] if k.startswith("agy-brain:")]
+
+        restored = runner.invoke(app, ["pull"])
+        assert restored.exit_code == 0, restored.output
+        assert (brain_a / self.CONV_ID / "spec-draft.md").read_text() == "# Spec v1\n"
+        assert (brain_a / self.CONV_ID / "pass3.diff").read_text() == "--- a\n+++ b\n"
+
+    @pytest.mark.parametrize("peer_state", ["no-publication", "missing-blob", "corrupt-blob"])
+    def test_recreated_brain_keeps_sole_recoverable_publication(
+        self, tmp_path, monkeypatch, peer_state
+    ):
+        backend, _, config_a, config_b, brain_a, brain_b = self._setup_two_machines(
+            tmp_path, monkeypatch
+        )
+        self._activate(monkeypatch, config_a, brain_a)
+        assert runner.invoke(app, ["push"]).exit_code == 0
+        manifest_path = "manifests/dev-a/manifest.json.enc"
+        published = backend.get(manifest_path)
+        doc = f"{self.CONV_ID}/spec-draft.md"
+        digest = self._decrypt_manifest(backend, "dev-a")["sources"]["agy-brain"]["files"][doc][
+            "sha256"
+        ]
+
+        if peer_state != "no-publication":
+            self._activate(monkeypatch, config_b, brain_b)
+            assert runner.invoke(app, ["pull"]).exit_code == 0
+            assert runner.invoke(app, ["push"]).exit_code == 0
+            peer_blob = storage_keys.blob_key("dev-b", digest)
+            assert backend.exists(peer_blob)
+            if peer_state == "missing-blob":
+                backend.delete(peer_blob)
+            else:
+                backend.put(peer_blob, b"damaged synthetic blob")
+
+        self._activate(monkeypatch, config_a, brain_a)
+        shutil.rmtree(brain_a)
+        brain_a.mkdir()
+        refused = runner.invoke(app, ["push"])
+        assert refused.exit_code == 1, refused.output
+        assert "mm pull --from dev-a --source agy-brain" in refused.output
+        assert backend.get(manifest_path) == published
+        preview = runner.invoke(app, ["gc", "--dry-run"])
+        assert preview.exit_code == 0, preview.output
+        assert "0 orphaned blobs found." in preview.output
+        assert backend.exists(storage_keys.blob_key("dev-a", digest))
+
+        restored = runner.invoke(app, ["pull", "--from", "dev-a", "--source", "agy-brain"])
+        assert restored.exit_code == 0, restored.output
+        assert (brain_a / doc).read_text() == "# Spec v1\n"
+        assert runner.invoke(app, ["push"]).exit_code == 0
+
+    @pytest.mark.parametrize("peer_has_live_blob", [True, False])
+    def test_recreated_brain_honors_peer_deletion_and_protects_live_document(
+        self, tmp_path, monkeypatch, peer_has_live_blob
+    ):
+        backend, _, config_a, config_b, brain_a, brain_b = self._setup_two_machines(
+            tmp_path, monkeypatch
+        )
+        self._activate(monkeypatch, config_a, brain_a)
+        assert runner.invoke(app, ["push"]).exit_code == 0
+
+        self._activate(monkeypatch, config_b, brain_b)
+        assert runner.invoke(app, ["pull"]).exit_code == 0
+        assert runner.invoke(app, ["push"]).exit_code == 0
+        deleted_doc = f"{self.CONV_ID}/spec-draft.md"
+        live_doc = f"{self.CONV_ID}/pass3.diff"
+        (brain_b / deleted_doc).unlink()
+        assert runner.invoke(app, ["push"]).exit_code == 0
+        manifest_b = self._decrypt_manifest(backend, "dev-b")
+        assert f"agy-brain:{deleted_doc}" in manifest_b["tombstones"]
+        if not peer_has_live_blob:
+            peer_digest = manifest_b["sources"]["agy-brain"]["files"][live_doc]["sha256"]
+            backend.delete(storage_keys.blob_key("dev-b", peer_digest))
+
+        self._activate(monkeypatch, config_a, brain_a)
+        shutil.rmtree(brain_a)
+        brain_a.mkdir()
+        pushed = runner.invoke(app, ["push"])
+        if peer_has_live_blob:
+            assert pushed.exit_code == 0, pushed.output
+            assert "1 file left out because" in pushed.output
+            assert runner.invoke(app, ["pull"]).exit_code == 0
+        else:
+            assert pushed.exit_code == 1, pushed.output
+            assert "1 omitted document" in pushed.output
+            assert "mm pull --from dev-a --source agy-brain" in pushed.output
+            assert (
+                runner.invoke(app, ["pull", "--from", "dev-a", "--source", "agy-brain"]).exit_code
+                == 0
+            )
+            assert runner.invoke(app, ["push"]).exit_code == 0
+        assert not (brain_a / deleted_doc).exists()
+        assert (brain_a / live_doc).read_text() == "--- a\n+++ b\n"
+        manifest_a = self._decrypt_manifest(backend, "dev-a")
+        assert f"agy-brain:{deleted_doc}" not in manifest_a["tombstones"]
+
+    def test_recreated_brain_refuses_when_peer_copy_dropped_by_case_collision(
+        self, tmp_path, monkeypatch
+    ):
+        from mind_meld import pullflow
+
+        backend, storage_dir, config_a, config_b, brain_a, brain_b = self._setup_two_machines(
+            tmp_path, monkeypatch
+        )
+        self._activate(monkeypatch, config_a, brain_a)
+        assert runner.invoke(app, ["push"]).exit_code == 0
+        manifest_path = storage_keys.manifest_key("dev-a")
+        published_a = backend.get(manifest_path)
+
+        # Peer B holds a verified copy of `spec-draft.md`; peer C publishes the
+        # other casing. Two peers keep both names published even when the test
+        # volume is case-insensitive (macOS tmp_path), where one peer folder
+        # cannot hold both. On a case-insensitive volume pull keeps the
+        # lex-first entry (`Spec-draft.md`) and drops `spec-draft.md`.
+        self._activate(monkeypatch, config_b, brain_b)
+        assert runner.invoke(app, ["pull"]).exit_code == 0
+        assert (brain_b / self.CONV_ID / "spec-draft.md").read_text() == "# Spec v1\n"
+        assert runner.invoke(app, ["push"]).exit_code == 0
+
+        agy_c = tmp_path / "machine_c" / ".gemini" / "config"
+        brain_c = tmp_path / "machine_c" / ".gemini" / "antigravity-cli" / "brain"
+        agy_c.mkdir(parents=True)
+        (brain_c / self.CONV_ID).mkdir(parents=True)
+        (brain_c / self.CONV_ID / "Spec-draft.md").write_text("# Uppercase variant\n")
+        register_device(backend, "dev-c", "C")
+        config_c = self._make_agy_config(tmp_path, storage_dir, agy_c, "dev-c", "C")
+        self._activate(monkeypatch, config_c, brain_c)
+        assert runner.invoke(app, ["push"]).exit_code == 0
+
+        self._activate(monkeypatch, config_a, brain_a)
+        monkeypatch.setattr(pullflow, "_detect_case_insensitive_fs", lambda _p: True)
+        shutil.rmtree(brain_a)
+        brain_a.mkdir()
+        pushed = runner.invoke(app, ["push"])
+        assert pushed.exit_code == 1, pushed.output
+        assert "1 omitted document" in pushed.output
+        assert "Restore the documents from a recovery copy or backup" in pushed.output
+        assert "mm pull --from dev-a" not in pushed.output
+        assert backend.get(manifest_path) == published_a
+
+        # Once the peer removes the colliding casing, ordinary push + pull succeeds.
+        self._activate(monkeypatch, config_c, brain_c)
+        (brain_c / self.CONV_ID / "Spec-draft.md").unlink()
+        assert runner.invoke(app, ["push"]).exit_code == 0
+
+        self._activate(monkeypatch, config_a, brain_a)
+        assert runner.invoke(app, ["push"]).exit_code == 0
+        assert runner.invoke(app, ["pull"]).exit_code == 0
+        assert (brain_a / self.CONV_ID / "spec-draft.md").read_text() == "# Spec v1\n"
+
+    def test_concurrent_edit_creates_sidecar_listed_by_find_conflict_files(
+        self, tmp_path, monkeypatch
+    ):
+        """T5(h): concurrent edits keep B's bytes, write a sidecar, and list it in conflicts."""
+        from mind_meld import resolveflow
+
+        _, _, config_a, config_b, brain_a, brain_b = self._setup_two_machines(tmp_path, monkeypatch)
+        self._activate(monkeypatch, config_a, brain_a)
+        assert runner.invoke(app, ["push"]).exit_code == 0
+        self._activate(monkeypatch, config_b, brain_b)
+        assert runner.invoke(app, ["pull"]).exit_code == 0
+
+        # Both A and B edit spec-draft.md concurrently.
+        self._activate(monkeypatch, config_a, brain_a)
+        (brain_a / self.CONV_ID / "spec-draft.md").write_text("# Spec from A\n")
+        assert runner.invoke(app, ["push"]).exit_code == 0
+
+        self._activate(monkeypatch, config_b, brain_b)
+        spec_b = brain_b / self.CONV_ID / "spec-draft.md"
+        spec_b.write_text("# Spec from B\n")
+        pulled = runner.invoke(app, ["pull"])
+        assert pulled.exit_code == 0, pulled.output
+        assert spec_b.read_text() == "# Spec from B\n"
+
+        cfg_b = config_module.load_config(config_b)
+        hits = resolveflow._find_conflict_files(cfg_b)
+        assert len(hits) == 1
+        src_name, sidecar_path, canonical_path = hits[0]
+        assert src_name == "agy-brain"
+        assert sidecar_path.parent.resolve() == (brain_b / self.CONV_ID).resolve()
+        assert sidecar_path.read_text() == "# Spec from A\n"
+        assert canonical_path is not None and canonical_path.resolve() == spec_b.resolve()
+
+        (spec_b.parent / ".git").mkdir()
+        (spec_b.parent / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+        promoted = runner.invoke(app, ["resolve", str(sidecar_path)], input="p\n")
+        assert promoted.exit_code == 0, promoted.output
+        assert "stays local" in promoted.output
+        assert "include_files" not in promoted.output

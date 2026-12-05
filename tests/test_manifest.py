@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from mind_meld import manifest as manifest_mod
 from mind_meld.config import get_default_source
 from mind_meld.errors import ManifestError, SnapshotChanged, SnapshotError, StorageError
 from mind_meld.manifest import (
@@ -4273,3 +4274,197 @@ def test_build_manifest_v2_on_progress_reports_sources_and_scopes_without_changi
         "projects/-Users-user-a/todos/t.json",
         "projects/-Users-user-b/memory/two.md",
     }
+
+
+class TestAgyBrainWalker174A:
+    def _src(self, brain: Path) -> dict:
+        return {
+            "name": manifest_mod.AGY_BRAIN_SOURCE_NAME,
+            "path": str(brain),
+            "type": manifest_mod.AGY_BRAIN_SOURCE_NAME,
+        }
+
+    def test_publishes_only_top_level_regular_files_inside_conversation_folders(self, tmp_path):
+        brain = tmp_path / "brain"
+        conv = brain / "conv-1"
+        (conv / ".system_generated" / "steps").mkdir(parents=True)
+        (conv / "scratch").mkdir()
+        (conv / ".user_uploaded").mkdir()
+        (conv / "deeper" / "d").mkdir(parents=True)
+        (brain / "empty-conv").mkdir()
+
+        (brain / "stray.md").write_text("stray")
+        (brain / ANCHOR_NAME).write_text("0" * 32 + "\n")
+        (conv / "spec-draft.md").write_text("# spec")
+        (conv / "pass3.diff").write_text("--- a\n+++ b\n")
+        (conv / "notes").write_text("plain notes")
+        (conv / ".system_generated" / "steps" / "big.bin").write_bytes(b"x" * 64)
+        (conv / "scratch" / "x.md").write_text("scratch")
+        (conv / ".user_uploaded" / "u.png").write_bytes(b"\x89PNG")
+        (conv / "deeper" / "d" / "e.md").write_text("deep")
+
+        outside_file = tmp_path / "outside.md"
+        outside_file.write_text("outside")
+        (conv / "link.md").symlink_to(outside_file)
+
+        outside_dir = tmp_path / "outside-conv"
+        outside_dir.mkdir()
+        (outside_dir / "hidden.md").write_text("hidden")
+        (brain / "symlinked-conv").symlink_to(outside_dir, target_is_directory=True)
+
+        os.mkfifo(conv / "pipe")
+
+        skips: list[tuple[str, str]] = []
+        _, files = walk_source(
+            self._src(brain),
+            on_skip=lambda p, r: skips.append((p, r)),
+            strict=True,
+        )
+
+        assert set(files) == {
+            "conv-1/spec-draft.md",
+            "conv-1/pass3.diff",
+            "conv-1/notes",
+        }
+        symlink_skips = {Path(p).name for p, r in skips if r == "symlink"}
+        assert symlink_skips == {"link.md", "symlinked-conv"}
+
+    def test_strict_walk_never_lists_or_opens_conversation_subfolders(self, tmp_path, monkeypatch):
+        brain = tmp_path / "brain"
+        conv = brain / "conv-1"
+        (conv / ".system_generated" / "steps").mkdir(parents=True)
+        (conv / "scratch").mkdir()
+        (conv / ".user_uploaded").mkdir()
+        (conv / "deeper" / "d").mkdir(parents=True)
+        (conv / "spec-draft.md").write_text("doc")
+        (conv / ".system_generated" / "steps" / "big.bin").write_bytes(b"big")
+        (conv / "scratch" / "x.md").write_text("scratch")
+        (conv / ".user_uploaded" / "u.png").write_bytes(b"png")
+        (conv / "deeper" / "d" / "e.md").write_text("deep")
+
+        scandir_paths: list[Path] = []
+        open_paths: list[Path] = []
+        real_scandir = os.scandir
+        real_open = os.open
+
+        def spy_scandir(path="."):
+            scandir_paths.append(Path(path).resolve())
+            return real_scandir(path)
+
+        def spy_open(path, *args, **kwargs):
+            open_paths.append(Path(path).resolve())
+            return real_open(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "scandir", spy_scandir)
+        monkeypatch.setattr(os, "open", spy_open)
+
+        files = manifest_mod.walk_agy_brain_source(self._src(brain), strict=True)
+        assert set(files) == {"conv-1/spec-draft.md"}
+        assert set(scandir_paths) == {brain.resolve(), conv.resolve()}
+
+        forbidden_roots = [
+            (conv / ".system_generated").resolve(),
+            (conv / "scratch").resolve(),
+            (conv / ".user_uploaded").resolve(),
+            (conv / "deeper").resolve(),
+        ]
+        for recorded in [*scandir_paths, *open_paths]:
+            for forbidden in forbidden_roots:
+                assert not recorded.is_relative_to(forbidden), (
+                    f"walker touched forbidden subfolder path: {recorded}"
+                )
+
+    def test_missing_brain_returns_empty_on_strict_walk(self, tmp_path):
+        missing = tmp_path / "does-not-exist"
+        assert manifest_mod.walk_agy_brain_source(self._src(missing), strict=True) == {}
+
+    def test_nested_git_checkout_folder_is_skipped_and_reported(self, tmp_path):
+        brain = tmp_path / "brain"
+        repo_conv = brain / "conv-repo"
+        (repo_conv / ".git").mkdir(parents=True)
+        (repo_conv / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+        (repo_conv / "spec-draft.md").write_text("inside repo")
+
+        ok_conv = brain / "conv-ok"
+        ok_conv.mkdir()
+        (ok_conv / "keep.md").write_text("keep")
+
+        skips: list[tuple[str, str]] = []
+        files = manifest_mod.walk_agy_brain_source(
+            self._src(brain),
+            on_skip=lambda p, r: skips.append((p, r)),
+            strict=True,
+        )
+        assert set(files) == {"conv-ok/keep.md"}
+        assert ("conv-repo", manifest_mod.NESTED_REPO_SKIP_REASON) in skips
+
+    def test_vanishing_entry_between_scandir_and_stat_records_hold_candidate(
+        self, tmp_path, monkeypatch
+    ):
+        brain = tmp_path / "brain"
+        conv = brain / "conv-1"
+        conv.mkdir(parents=True)
+        vanishing = conv / "vanish.md"
+        vanishing.write_text("gone")
+        kept = conv / "keep.md"
+        kept.write_text("kept")
+
+        real_scandir = os.scandir
+
+        class _VanishingEntry:
+            def __init__(self, wrapped):
+                self._wrapped = wrapped
+                self.name = wrapped.name
+                self.path = wrapped.path
+
+            def stat(self, *, follow_symlinks=True):
+                if self.name == "vanish.md":
+                    raise FileNotFoundError(self.path)
+                return self._wrapped.stat(follow_symlinks=follow_symlinks)
+
+        class _ScandirCtx:
+            def __init__(self, path):
+                self._ctx = real_scandir(path)
+
+            def __enter__(self):
+                entries = self._ctx.__enter__()
+                return (_VanishingEntry(e) for e in entries)
+
+            def __exit__(self, *exc):
+                return self._ctx.__exit__(*exc)
+
+        monkeypatch.setattr(os, "scandir", lambda path=".": _ScandirCtx(path))
+
+        holds = manifest_mod.SourceHolds(candidates=set())
+        files = manifest_mod.walk_agy_brain_source(
+            self._src(brain),
+            strict=True,
+            holds=holds,
+        )
+        assert set(files) == {"conv-1/keep.md"}
+        assert holds.candidates == {"conv-1/vanish.md"}
+
+    @pytest.mark.parametrize(
+        ("rel", "expected"),
+        [
+            ("a/b", True),
+            ("conv-1/spec-draft.md", True),
+            ("a", False),
+            ("a/b/c", False),
+            ("../b", False),
+            ("a/..", False),
+            ("./b", False),
+            ("a/.", False),
+            ("/a", False),
+            ("/a/b", False),
+            ("a//b", False),
+            ("a/", False),
+            ("", False),
+            (None, False),
+        ],
+    )
+    def test_agy_brain_path_allowed_and_scan_roots(self, rel, expected):
+        assert manifest_mod.agy_brain_path_allowed(rel) is expected
+        src = {"name": "agy-brain", "path": "/tmp/brain", "type": "agy-brain"}
+        assert scan_roots(src) == [""]
+        assert scan_root_for(src, rel if isinstance(rel, str) else "") == ("" if expected else None)

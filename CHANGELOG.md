@@ -2,6 +2,23 @@
 
 All notable changes to Mind Meld will be documented in this file.
 
+## [2.0.2] - 2026-12-04
+
+Version 2.0.2 syncs the documents Antigravity writes inside each conversation folder and leaves that conversation's transcripts, step outputs, scratch files and uploads on the machine that wrote them.
+
+### Added
+
+- With Antigravity enabled, mm also syncs the documents Antigravity writes directly inside each of its conversation folders, while each conversation's transcripts, step outputs, scratch files and uploads stay on the machine that wrote them.
+- When the `agy` source is enabled, `mm` now syncs top-level documents inside each Antigravity conversation folder via the derived `agy-brain` source while keeping conversation subfolders local, and `mm conflicts` / `mm resolve` discover and promote conflict copies beside them.
+
+### Fixed
+
+- If the Antigravity `brain/` root is recreated, `mm push` retains the previous snapshot when an omitted document has no pullable verified peer copy and prints the recovery command.
+
+### Upgrade notes
+
+- Pruning old Antigravity conversations on one machine removes their documents from every other machine at its next `mm pull`, each kept as a 30-day recovery copy.
+
 ## [2.0.1] - 2026-12-02
 
 Version 2.0.1 stops automatic renaming and resolution of conflict copies from before v0.9.2, warns about leftover copies to handle by hand, and accepts peers last pushed by an older mm.
