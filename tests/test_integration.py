@@ -18885,7 +18885,7 @@ class TestAgyBrainSync174A:
     ):
         from mind_meld import pullflow
 
-        backend, _, config_a, config_b, brain_a, brain_b = self._setup_two_machines(
+        backend, storage_dir, config_a, config_b, brain_a, brain_b = self._setup_two_machines(
             tmp_path, monkeypatch
         )
         self._activate(monkeypatch, config_a, brain_a)
@@ -18893,11 +18893,24 @@ class TestAgyBrainSync174A:
         manifest_path = storage_keys.manifest_key("dev-a")
         published_a = backend.get(manifest_path)
 
-        # Peer B publishes both casings; on a case-insensitive volume pull keeps
-        # the lex-first entry (`Spec-draft.md`) and drops `spec-draft.md`.
+        # Peer B holds a verified copy of `spec-draft.md`; peer C publishes the
+        # other casing. Two peers keep both names published even when the test
+        # volume is case-insensitive (macOS tmp_path), where one peer folder
+        # cannot hold both. On a case-insensitive volume pull keeps the
+        # lex-first entry (`Spec-draft.md`) and drops `spec-draft.md`.
         self._activate(monkeypatch, config_b, brain_b)
         assert runner.invoke(app, ["pull"]).exit_code == 0
-        (brain_b / self.CONV_ID / "Spec-draft.md").write_text("# Uppercase variant\n")
+        assert (brain_b / self.CONV_ID / "spec-draft.md").read_text() == "# Spec v1\n"
+        assert runner.invoke(app, ["push"]).exit_code == 0
+
+        agy_c = tmp_path / "machine_c" / ".gemini" / "config"
+        brain_c = tmp_path / "machine_c" / ".gemini" / "antigravity-cli" / "brain"
+        agy_c.mkdir(parents=True)
+        (brain_c / self.CONV_ID).mkdir(parents=True)
+        (brain_c / self.CONV_ID / "Spec-draft.md").write_text("# Uppercase variant\n")
+        register_device(backend, "dev-c", "C")
+        config_c = self._make_agy_config(tmp_path, storage_dir, agy_c, "dev-c", "C")
+        self._activate(monkeypatch, config_c, brain_c)
         assert runner.invoke(app, ["push"]).exit_code == 0
 
         self._activate(monkeypatch, config_a, brain_a)
@@ -18912,8 +18925,8 @@ class TestAgyBrainSync174A:
         assert backend.get(manifest_path) == published_a
 
         # Once the peer removes the colliding casing, ordinary push + pull succeeds.
-        self._activate(monkeypatch, config_b, brain_b)
-        (brain_b / self.CONV_ID / "Spec-draft.md").unlink()
+        self._activate(monkeypatch, config_c, brain_c)
+        (brain_c / self.CONV_ID / "Spec-draft.md").unlink()
         assert runner.invoke(app, ["push"]).exit_code == 0
 
         self._activate(monkeypatch, config_a, brain_a)
