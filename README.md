@@ -32,7 +32,7 @@ Then [add your other machines](#add-a-machine). If you already run Syncthing wit
 
 ## Features
 
-- <a id="syncing-gstack"></a>**Agent context sync** for Claude Code, Codex, Grok Build, Muse, Antigravity, gstack and gstack-extend. [docs/SPEC.md](docs/SPEC.md#what-mm-syncs-and-reports) lists what each one syncs.
+- <a id="syncing-gstack"></a>**Agent context sync** for Claude Code, Codex, Grok Build, Muse, Antigravity, gstack and gstack-extend. [docs/SPEC.md](docs/SPEC.md#supported-agents) lists what each one syncs.
 - **Project memory follows the repository.** Claude Code project memory matches across machines by git `origin`, so `/Users/user/code/app` and `/home/user/src/app` share one memory. If `mm` reports `Not placed here`, clone the project and run `mm pull` inside the checkout.
 - **Conflicts kept both ways.** Another machine's edit to a file you haven't changed applies directly, and `.jsonl` files and `MEMORY.md` merge line by line. Any other clash keeps your copy and saves the peer's beside it as a `.sync-conflict-*` file until you run `mm resolve`.
 - **30-day recovery.** When another machine deletes a file, `mm pull` moves your unchanged copy to `~/.config/mind-meld/deleted/` for 30 days.
@@ -208,7 +208,7 @@ upgrading and resolve any unprefixed conflict copy carrying a date before
 Restoring a backup older than a machine's first v0.9.2+ pull can bring back
 one of those unprefixed copies. A later pull from the same peer can remove it
 when saving a replacement. Restore detection is a
-[SPEC non-goal](docs/SPEC.md#non-goals-and-later-work).
+[SPEC non-goal](docs/SPEC.md#non-goals).
 
 ## Troubleshooting
 

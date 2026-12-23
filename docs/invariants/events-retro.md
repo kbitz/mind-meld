@@ -409,7 +409,7 @@ both formats. On an attended push, an abort-only walk stop with pending reposito
 words its degradation as `git capture catching up (N left) — the next attended mm push continues it`,
 while quiet autopush tail degradation literals remain unchanged for breadcrumb consumers.
 This Git-only continuation does not replace the other capture budgets or claim
-complete O7.2 acceptance for session metadata or the fleet.
+complete O2.1 capture for session metadata or the fleet.
 
 **Incomplete identity discovery never refreshes cache.** When the supplied `GitRootDiscovery` is incomplete, identity may return `cached identities ∪ newly gathered identities` to that event only, under the phase-3 cache lock. It MUST NOT write cache bytes or `refreshed_at`, even for `refresh_identity_cache(force=True)`: persisting that union would make identities removed from config or a repository survive as trusted local identities. A later complete refresh remains authoritative and may prune them. `mm refresh-identity` therefore runs discovery to completion first, on `RECAPTURE_DISCOVERY_BUDGET_MS` (30 s), and so reads the repository-local email of every repository a completed discovery holds; at the old 100 ms default a Codex-first pass ran only `manual, codex`, found 6 roots, and dropped a repository-local email whose repository only a later prober names (Track 106A). The version-upgrade normalization below may first mark the cache stale, retaining its old emails; incomplete discovery never persists the newly gathered union.
 
@@ -4210,8 +4210,7 @@ the attended partial-pull exit 1 and outcome-last order described above.
 <a id="host-reader-adapter-contract"></a>
 ## Host reader adapter contract (Track 84A)
 
-Under [docs/SPEC.md](../SPEC.md) Constraints ("Core and extensions"), host-specific
-usage readers live in `src/mind_meld/hosts/<host>.py` (starting with
+Host-specific usage readers live in `src/mind_meld/hosts/<host>.py` (starting with
 `src/mind_meld/hosts/codex.py` in Track 84A), while `src/mind_meld/host_registry.py`
 owns the reader registry and dispatch (`HOST_READER_DIAGS`, `HostReaderDiag`,
 `reader_usage_diag`, `reader_cache_cold`, `warm_host_cache_inline`) and
@@ -4475,7 +4474,7 @@ never change.
   coverage intervals count identically to `init` and `recapture`. Timings are
   persisted under `pushtimings.PUSH_KINDS` kind `"catchup"` in
   `push-timings.json`.
-- **Status & diag (O8).** `capturecatchup.catchup_observation()` verifies
+- **Status & diag (O7).** `capturecatchup.catchup_observation()` verifies
   `state == "running"` against `is_catchup_running()` (with one recheck) and
   synthesizes `state="finished", result="failed", detail="worker interrupted"`
   if a worker died without finalizing. `mm status` suppresses manual `mm push`

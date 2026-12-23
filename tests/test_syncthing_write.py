@@ -1070,7 +1070,7 @@ def test_send_json_allowlist_rejects_disallowed_routes_before_connecting(
     assert fake_syncthing.requests == []
 
 
-def test_scripted_o2_flows_and_credential_never_exposed(fake_syncthing, isolated_home, capsys):
+def test_scripted_o4_flows_and_credential_never_exposed(fake_syncthing, isolated_home, capsys):
     stock_dir = isolated_home / "Sync"
     mm_dir = stock_dir / "mind-meld"
     managed = syncthing.ManagedRecord(fake_syncthing.my_id)

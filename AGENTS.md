@@ -27,10 +27,10 @@ improvements in the backlog with a revisit trigger. A priority label alone is
 not a launch gate. For version decisions, use the spec's policy and checkpoint
 acceptance evidence instead of generic line-count, feature-size or Group-closure
 heuristics. This project policy overrides those defaults in /ship; keep its
-other release gates. A change that edits SPEC's release policy or adds
-acceptance entries uses the base branch's policy, and its new entries count
-only after the user confirms them directly. PROGRESS.md `## Acceptance` owns achieved stage and
-evidence; SPEC owns definitions and target. Open a current supporting document
+other release gates. A change that edits SPEC's release policy uses the base
+branch's policy. The owner approves a SPEC change by accepting its PR. SPEC
+states current intent only, with no amendment log and no pasted owner quotes;
+history lives in git. Open a current supporting document
 only when its listed role bears on the decision. Superseded plans/specs are
 historical only: exclude them from routine discovery and backlog extraction.
 Consult a named archive only for a specific unresolved historical question;
@@ -59,7 +59,7 @@ Before editing anything under `src/`, read [docs/invariants/README.md](docs/inva
 - Extend `lockedjson` for flock-guarded JSON caches. The multi-file `devices-write.lock` is the exception.
 - Use placeholders (`/Users/user`, `/home/user`, `mac-a`, `linux-a`, `user@example.com`), never real usernames, hostnames, emails, or personal names.
 - Sanitize peer-controlled display strings through `safety` (`safe_terminal_str` for single-line plain stderr). Keep display text out of filesystem identities and shell arguments.
-- Follow [SPEC O8](docs/SPEC.md#o8-every-command-reports-its-outcomes-briefly-in-one-style). Report one line per outcome. End errors with their fix command. Always show data-at-risk warnings. Record other degradations for `mm status` and `mm diag` and print them only when the owner must act. Record every events-tail degradation in `PushResult.events_degradations`. Normalize config failures at `load_config`.
+- Follow [SPEC O7](docs/SPEC.md#o7-every-command-says-what-happened-or-what-broke-and-how-to-fix-it). Report one line per outcome. End errors with their fix command. Always show data-at-risk warnings. Record other degradations for `mm status` and `mm diag` and print them only when the owner must act. Record every events-tail degradation in `PushResult.events_degradations`. Normalize config failures at `load_config`.
 - Do not reintroduce the conflict collector or its cancelled auto-resolver ([conflict invariants](docs/invariants/conflicts.md#collector-removal-and-auto-resolver-cancellation)).
 - Release PRs include the `docs/PROGRESS.md` row with the `pyproject.toml`, `VERSION`, and `CHANGELOG.md` bump. Keep workflow pushes off protected main. [Release discipline](docs/invariants/auto-upgrade.md#release-discipline-enforced-by-mm-auto-upgrade).
 - Every `_get_config` and `_maybe_prompt_migration` call requires `read_only=`. Update `COMMAND_INTENTS62` for every new command. Preserve write boundaries in previews and inspection.

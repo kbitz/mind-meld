@@ -1,7 +1,7 @@
 # Cross-model memory
 
 Status: designed on 2026-11-21 from the developer's decisions of 2026-11-20
-and 2026-11-21. This is [docs/SPEC.md](../SPEC.md) O9, planned now and a
+and 2026-11-21. This is [docs/SPEC.md](../SPEC.md) O3, planned now and a
 condition of 2.0.0, with its own MINOR checkpoint for a 1.x release that
 lands it first. On 2026-11-21, Q1 and Q2 passed on `linux-a` and Q3 kept the
 default Codex copy set ([qualification](#qualification)). This clears the
@@ -9,7 +9,7 @@ qualification prerequisite for Tracks 157A, 159A and 160A. The Tracks still
 follow their roadmap dependency order. This design replaces the 2026-10-29
 design ([archived](../archive/cross-model-memory-2026-10-29.md)), which
 carried only Codex memory and pointed agents at grep. The developer rejected
-it: "o9 - why just codex? current design seems like we should throw out and
+it: "[O3] - why just codex? current design seems like we should throw out and
 start over". [Memory continuity](../archive/memory-continuity.md) and the
 [Codex memory contract](../archive/codex-memory-contract.md) remain Track 68A evidence.
 
@@ -27,7 +27,7 @@ memory. mm never copies a memory into another agent's store.
 
 Verbatim, 2026-11-20 and 2026-11-21:
 
-- "my thinking around o9 is that maybe the right setup is that locally we set
+- "my thinking around [O3] is that maybe the right setup is that locally we set
   up a store that incorporates all provider memories, and agents can query it
   w/ qmd? as we sync memories across machines, they will get incorporated into
   local store naturally, or removed"
@@ -37,10 +37,10 @@ Verbatim, 2026-11-20 and 2026-11-21:
   setup"
 - "memories contradicting each other is valuable as it gives us the
   opportunity to correct the conflict"
-- On three open questions: "1 c / 2 a / 3 a". O9 moves before 2.0, with its
+- On three open questions: "1 c / 2 a / 3 a". O3 moves before 2.0, with its
   qualification and implementation on the Current Plan. Keyword search is the
   baseline, and embeddings are opt-in.
-- Asked whether "1 c" made O9 a condition of 2.0.0: "3 yes, gate".
+- Asked whether "1 c" made O3 a condition of 2.0.0: "3 yes, gate".
 
 ## What exists today
 
@@ -152,7 +152,7 @@ When the memory index is on, mm keeps qmd collections in a dedicated
   start `qmd --index mind-meld embed` in the background after a successful
   refresh, including any legacy cleanup.
 - `mm autopush` and `mm autopull` start the same refresh detached and never
-  wait (O8.2, O8.3).
+  wait (O2.5, O7.3).
 - Before refreshing, mm reconciles its collections with the enabled sources
   and current fleet machines.
 - Synced additions and deletions therefore reach search on the next sync,
@@ -183,7 +183,7 @@ to when the owner mentions something previously discussed with an agent:
   mm prints the line and the resolved path and changes nothing. On the
   owner's machines both files link into a config repository: the owner adds
   the line there once, and that repository carries it to every machine.
-- After successful `mm memory-index on`, mm prints the shared O8 outcome line
+- After successful `mm memory-index on`, mm prints the shared O7 outcome line
   linking directly to the README's [Agent setup](../../README.md#agent-setup)
   subsection.
 - mm never edits an agent's MCP configuration. Optional MCP commands for the
@@ -240,7 +240,7 @@ rank or merge contradictions itself.
 ### 8. Privacy
 
 The index and qmd's model cache stay on the machine. Codex copies are
-encrypted in the store like all synced content (O4). Search runs locally,
+encrypted in the store like all synced content (O5.1). Search runs locally,
 and only the opt-in model download reaches the network. qmd sends it no
 memory text.
 
@@ -530,5 +530,5 @@ The transcripts showed zero owner-store touches and zero `qmd query`,
 were deleted after the runs.
 
 **Outcome:** Q1 and Q2 passed in both directions with the revised pointer line
-and `--index mind-meld`, covering O9.6's isolated evidence. The owner's Mac
+and `--index mind-meld`, covering O3's isolated qualification evidence. The owner's Mac
 and Linux fleet acceptance remains separate.

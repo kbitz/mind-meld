@@ -3864,7 +3864,7 @@ def test_a_deletion_is_followed_with_one_record_and_a_recovery_copy(trio):
         copies = [c for c in deleted_copies(follower) if c.name == "x.md"]
         assert [c.read_text() for c in copies] == ["v0\n"]
         assert copies[0].stat().st_mode & 0o777 == 0o600
-        # The pull says what it deleted and where the copy is (O8).
+        # The pull says what it deleted and where the copy is (O7).
         [line] = _sync_success("pull", result)
         assert line.startswith("Pull: 1 file deleted because mac deleted it; copies in ")
         assert "for 30 days" in line and "#recovering-a-deleted-file" in line

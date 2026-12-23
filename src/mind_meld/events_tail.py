@@ -255,7 +255,7 @@ def resolve_capture_budget(config: dict) -> tuple[int, str]:
     ``[retro] capture_budget_ms`` bounds host capture + inline warm plus the
     events-tail discovery/git/session capture of one attended push
     (``build_manifest_v2`` scan time is outside it). Unset keeps the 5 s
-    default from docs/SPEC.md O8.2.
+    ``DEFAULT_CAPTURE_BUDGET_MS`` default.
     """
     retro = config.get("retro")
     if isinstance(retro, dict) and "capture_budget_ms" in retro:
@@ -268,7 +268,7 @@ def resolve_attended_capture_cap(config: dict) -> tuple[int, str]:
 
     ``[retro] attended_capture_cap_ms`` bounds the total scan time of one
     attended push (host phase + events tail). Never less than the effective
-    ``capture_budget_ms``; unset keeps the 30 s default from docs/SPEC.md O8.2
+    ``capture_budget_ms``; unset keeps the 30 s ``DEFAULT_ATTENDED_CAPTURE_CAP_MS`` default
     (or the configured ``capture_budget_ms`` when larger).
     """
     capture_ms, capture_source = resolve_capture_budget(config)
@@ -285,8 +285,8 @@ def _host_phase_ms(capture_ms: int) -> int:
 
     Three fifths (Track 101A; Track 85A used half). At the 5 s default this is
     3 s, which the 3 s attended default fills, and the events tail keeps the
-    other two fifths plus whatever the host phase leaves unused (docs/SPEC.md
-    O8.2's one capture budget).
+    other two fifths plus whatever the host phase leaves unused (one shared
+    capture budget).
     """
     return max(1, capture_ms * 3 // 5)
 

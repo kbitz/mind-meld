@@ -1,4 +1,4 @@
-"""Tests for the shared output style (Track 129B, docs/SPEC.md O8)."""
+"""Tests for the shared output style (Track 129B, docs/SPEC.md O7)."""
 
 from __future__ import annotations
 

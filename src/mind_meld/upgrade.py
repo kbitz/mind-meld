@@ -41,7 +41,7 @@ Lock-order invariants (load-bearing):
 
 Visible-failure stance: this is NOT a data-at-risk signal. Check and automatic
 install failures degrade silently on sync commands (the storage-format gate
-already refuses newer or unknown storage formats; see SPEC "Constraints") and
+already refuses newer or unknown storage formats; see docs/SPEC.md "Release policy") and
 are recorded in `upgrade-state.json` for `mm status`, `mm diag`, and `mm update`.
 The nudge uses prefix `mm: notice:`
 (NOT `mm: warning:`) so the warning-class reader trust stays focused on
