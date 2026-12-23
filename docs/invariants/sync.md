@@ -1067,7 +1067,7 @@ that revision's digest for the blob and returns the replacement entry in
 `UploadOutcome.patches`. After two transient reads, a strict scan with a
 collector records a hold. Without a collector a transient still raises.
 
-**Attended recheck (O1.3).** Only a real attended push waits
+**Attended recheck (O2.1).** Only a real attended push waits
 `cli._HELD_RECHECK_SETTLE_S` (0.5 s) once per pass with holds. No holds means
 no wait and no extra file reads. Hooks and previews skip the recheck.
 

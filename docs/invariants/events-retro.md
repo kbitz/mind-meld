@@ -184,7 +184,7 @@ become a cached empty cwd or advance the resume marker. Deferred changes pin
 fully indexed project inventory incomplete. Newly discovered roots inherit that
 window. Session-metadata indexing remains outside this Track.
 
-**One-run attended capture and session indexing (O7.2, O8.2).**
+**One-run attended capture and session indexing (O2.1, O2.5).**
 A real `mm push`, including an agent invocation, completes all pending capture
 without an overall scan budget. Every consented reader can finish the sweep
 and a cold reader's warm retry. Discovery, the git walk, token warm and the
