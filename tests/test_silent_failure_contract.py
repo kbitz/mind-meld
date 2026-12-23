@@ -3397,7 +3397,7 @@ def test_track_125a_git_walk_degradation_split_attended_catching_up_vs_error_and
     assert events_tail._GIT_WALK_DEGRADATION.format(n=1) in quiet_deg
     assert not any("catching up" in d for d in quiet_deg)
 
-    # 2. Attended tail, abort-only: emits catching-up text matching count_pending_repositories.
+    # 2. An injected attended abort is a degradation, even with pending repositories.
     seed_cursors()
     attended_deg = events_tail._run_events_tail(
         cfg, sources, "dev-a", dry_run=False, quiet=False, suppress_host_capture=True
@@ -3407,10 +3407,8 @@ def test_track_125a_git_walk_degradation_split_attended_catching_up_vs_error_and
     assert mm_push is not None
     expected_n = _mm_events.count_pending_repositories(roots, datetime.fromisoformat(mm_push["ts"]))
     assert expected_n == 1
-    assert (
-        f"git capture catching up ({expected_n} left) — the next attended mm push continues it"
-        in attended_deg
-    )
+    assert events_tail._GIT_WALK_DEGRADATION.format(n=1) in attended_deg
+    assert not any("catching up" in d for d in attended_deg)
 
     # 3. Attended tail, error-only (git_error): keeps the exact _GIT_WALK_DEGRADATION literal.
     seed_cursors()

@@ -176,6 +176,16 @@ The index lives at `~/.cache/qmd/mind-meld.sqlite`, refreshes after each push an
 
 ## Upgrading
 
+An attended `mm push` now finishes all pending capture in one run, whether
+you start it yourself or through an agent. A large backlog can take longer.
+Push also checks files that changed while it read them once more before
+publication. Files still changing or missing wait for the next push.
+
+Remove `attended_capture_cap_ms` from `[retro]` at your convenience. mm ignores
+it. `capture_budget_ms` and `host_usage_interactive_budget_ms` now apply to
+`mm init` and background catch-up only. They still limit how high you can set
+the autopush budget. The agent hooks keep their existing budgets.
+
 ```bash
 mm update
 ```

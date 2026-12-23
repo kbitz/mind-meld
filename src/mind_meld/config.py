@@ -564,8 +564,6 @@ HOST_USAGE_BUDGET_MAX_MS = 5000
 DEFAULT_CAPTURE_BUDGET_MS = 5000
 CAPTURE_BUDGET_MIN_MS = 250
 CAPTURE_BUDGET_MAX_MS = 60000
-DEFAULT_ATTENDED_CAPTURE_CAP_MS = 30000
-ATTENDED_CAPTURE_CAP_MAX_MS = 60000
 DEFAULT_PULL_SYNCTHING_WAIT_MS = 15000
 PULL_SYNCTHING_WAIT_MAX_MS = 60000
 
@@ -624,22 +622,9 @@ def _validate(config: dict[str, Any]) -> None:
                     f"{CAPTURE_BUDGET_MIN_MS} and {CAPTURE_BUDGET_MAX_MS}, got {value}. "
                     f"Fix [retro] capture_budget_ms in ~/.config/mind-meld/config.toml."
                 )
-        if "attended_capture_cap_ms" in retro:
-            value = retro["attended_capture_cap_ms"]
-            min_cap = retro.get("capture_budget_ms", DEFAULT_CAPTURE_BUDGET_MS)
-            if type(value) is not int or not (min_cap <= value <= ATTENDED_CAPTURE_CAP_MAX_MS):
-                raise ConfigError(
-                    f"config: retro.attended_capture_cap_ms must be an integer between "
-                    f"{min_cap} and {ATTENDED_CAPTURE_CAP_MAX_MS}, got {value}. "
-                    f"Fix [retro] attended_capture_cap_ms in ~/.config/mind-meld/config.toml."
-                )
-        # capture_budget_ms takes precedence as the attended ceiling, and the
-        # legacy rule still applies when the legacy key is set explicitly: a
-        # user who pinned the attended sweep does not get a larger unattended
-        # one. When host_usage_autopush_budget_ms is unset, resolve_host_read_budget
-        # clamps the default to the active attended ceiling so configs that set
-        # capture_budget_ms or host_usage_interactive_budget_ms in 250..999
-        # remain valid. Autopush otherwise keeps its fixed share (Track 85A d1).
+        # Explicit autopush limits must fit the init and background sweep
+        # settings. The resolver clamps the autopush default to those same
+        # ceilings so values in 250..999 remain valid.
         ceilings: list[tuple[int, str]] = []
         if "capture_budget_ms" in retro:
             ceilings.append((retro["capture_budget_ms"], "capture_budget_ms"))

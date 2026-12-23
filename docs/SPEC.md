@@ -161,6 +161,10 @@ conversation's `.system_generated/` transcripts and step outputs, its
 `scratch/` and `.user_uploaded/` folders and anything nested deeper stay
 local. Purpose and the table follow. Audience, target, outcomes and release
 policy are unchanged.
+Amended 2026-12-23 at the owner's request so one attended `mm push` finishes
+capture and publishes pending changes. O1.3, O7.2 and O8.2 change. The agent
+hooks keep their budgets. Audience, target and release policy are unchanged.
+The owner's words were "the main issue I want to take care of today is to have mm push actually complete everything in one shot instead of you having to run it 5 times to make sure you got everything; even if it's slow when there's a lot to push, that's fine; as long as it's fast when there's little or nothing to push" and "we need to fix the spec re: push, that requirement is silly because the reality is it takes way longer than tens of seconds under current paradigm, because i Have ot wait, then run again, wait then run agin, etc".
 Earlier text lives in
 `git log -- docs/SPEC.md`.
 
@@ -267,8 +271,11 @@ holds the same synced files.
    repository, arrives elsewhere only as an inert copy (an accepted
    limitation; see Known limits).
 3. A file another program is writing during a push keeps its previously
-   published version and goes out with a later push; it never stops the rest
-   of the push.
+   published version while it changes and never stops the rest of the push.
+   After the main pass an attended push checks each such file once more and
+   publishes it if it has stopped changing. Only files still changing at that
+   check (such as a running agent's transcript) or still absent after
+   disappearing mid-push wait for the next push.
 4. Evidence: integration tests over a local folder that delivers files late
    and out of order, and the owner's own observation on one Mac and one
    Linux machine with real hooks once each has moved onto the Syncthing
@@ -410,14 +417,17 @@ manual step.
    for each agent family (Claude, Codex, Grok, Muse and Antigravity), summed
    across the fleet from Claude Code, Codex, Grok Build, Muse and
    Antigravity. Grok Build's runs count under their model's family.
-2. Every attended push captures this machine's usage and git activity. A
-   push run in a terminal runs each capture scan (repository discovery, the git
-   walk, the token and session scans and the host usage readers) to completion,
-   up to a scan cap that is a setting (default tens of seconds). Work a scan
-   leaves unfinished at the cap resumes on later pushes, so capture is complete
-   again within three attended pushes without a recovery command. A run that
-   stops early reports "catching up (N left)", not a failure. Capture that stays
-   incomplete longer is a failure that `mm status` reports with its fix.
+2. Every attended push captures this machine's usage and git activity.
+   Whether run in a terminal or by an agent, `mm push` runs repository
+   discovery, the git walk, token and session scans and host usage readers
+   to completion without an overall time cap. It publishes pending work in
+   that run, including capture left by `mm autopush`. It never ends with
+   "catching up (N left)". Individual calls such as each repository's git
+   walk keep safety timeouts. A timeout is reported per O8 and the call is
+   not retried in that push. A push with little or nothing to publish stays
+   as fast as before. Incomplete capture is a failure that `mm status`
+   reports with its fix. The owner requested this on 2026-12-23 in these words.
+   "the main issue I want to take care of today is to have mm push actually complete everything in one shot instead of you having to run it 5 times to make sure you got everything; even if it's slow when there's a lot to push, that's fine; as long as it's fast when there's little or nothing to push"
 3. Usage mm cannot read is named as a coverage gap in the retro and in
    `mm status`, never shown as a silent zero.
 4. Evidence: a `retro-fleet` run on the owner's fleet showing complete capture
@@ -436,10 +446,12 @@ manual step.
 2. Usage and activity capture never changes a push's outcome and prints
    nothing during a push, except a transient progress line on a terminal once a
    push has run longer than a few seconds, which clears before the outcome
-   line. An attended `mm push` spends up to the scan cap (O7.2) on capture, and
-   that cap, not the capture budget (default 5 s), bounds its time. `mm autopush`
-   and `mm autopull`, the agent hooks, keep their small budgets and never wait
-   on the cap, so capture never blocks an agent session.
+   line. An attended `mm push` takes as long as capture needs (O7.2), so even
+   a large backlog finishes in one run. The agent hooks `mm autopush` and
+   `mm autopull` keep their small budgets and never wait for capture to
+   finish, so capture never blocks an agent session. The owner explained the
+   removal of the scan cap on 2026-12-23 in these words.
+   "we need to fix the spec re: push, that requirement is silly because the reality is it takes way longer than tens of seconds under current paradigm, because i Have ot wait, then run again, wait then run agin, etc"
 3. `mm autopush` and `mm autopull` stay silent unless the owner must act;
    their outcomes appear in `mm status`.
 4. `mm status` opens with a one-line verdict (in sync, changes waiting, or

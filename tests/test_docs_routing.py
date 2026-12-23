@@ -970,16 +970,14 @@ def test_usage_capture_help_names_prerequisites_and_exits() -> None:
 
     result = CliRunner().invoke(app, ["push", "--help"])
     assert result.exit_code == 0
-    # CI colors and wraps the help. Codes sit on the wrapped words, so a
-    # whitespace join alone no longer sees "readers can".
+    # CI colors and wraps the help.
     raw = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", result.stdout)
     flat = " ".join(raw.replace("│", " ").split())
     assert "mm-events" in flat and "consented" in flat
-    assert "attended scan cap" in flat and "default thirty seconds" in flat
-    assert "retro.attended_capture_cap_ms" in flat
-    assert "both readers can be cold" in flat
-    assert "per cold reader" not in flat
-    assert "GC" in flat and "hard timeouts" in flat
+    assert "no overall time cap" in flat
+    assert "retro.attended_capture_cap_ms" not in flat
+    assert "one more check" in flat
+    assert "GC" in flat and "safety timeout" in flat
     assert "Never scans or warms host usage" in flat
     assert "--capture-usage" not in flat and "--no-capture-usage" not in flat
     removed = CliRunner().invoke(app, ["push", "--capture-usage"])

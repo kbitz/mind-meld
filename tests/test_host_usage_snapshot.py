@@ -1647,7 +1647,7 @@ class TestColdCacheWarmAndRetry:
         assert row["tokens_by_day"][day]["by_model"]["muse-1"] == _usage(7)
         assert len(degradations) == (0 if codex_warm == "complete" else 1)
         err = capsys.readouterr().err
-        assert "reading muse usage (bounded by the capture budget)" in err
+        assert "reading muse usage" in err
         assert "...\n" in err
         assert "one-time" not in err
 
@@ -1667,7 +1667,7 @@ class TestColdCacheWarmAndRetry:
         row = next(r for r in _rows(events_root) if r["type"] == "host-usage-snapshot")
         assert row["hosts"] == {"codex": {"2026-08-15": _usage(7)}}
         err = capsys.readouterr().err
-        assert "reading codex usage (bounded by the capture budget)" in err
+        assert "reading codex usage" in err
         assert "...\n" in err
         assert "one-time" not in err
 
@@ -2450,10 +2450,7 @@ def test_deadline_remedy_exact_evidence_and_context(reader, verb, in_diag, evide
         assert "`mm diag`" not in phrase
 
 
-def test_deadline_remedy_names_the_attended_lever():
-    """Track 101A / Track 149A: the remedy directs the owner to run `mm push`
-    and names `attended_capture_cap_ms` without recommending raising
-    `host_usage_autopush_budget_ms`."""
+def test_deadline_remedy_names_one_attended_push():
     import mind_meld.statusflow as statusflow
 
     stamp = "2999-01-01T00:00:00+00:00"
@@ -2463,11 +2460,9 @@ def test_deadline_remedy_names_the_attended_lever():
     )
     assert "Run `mm push` to refresh usage and warm cold readers." in phrase
     assert "host_usage_autopush_budget_ms" not in phrase
-    assert "raise `[retro] attended_capture_cap_ms`" in phrase
-    assert "Host capture and warm retries get three fifths of that cap" in phrase
-    assert "keep it at least `capture_budget_ms`" in phrase
+    assert "attended_capture_cap_ms" not in phrase
+    assert "An attended push reads to completion" in phrase
     assert "warming" not in phrase
-    assert phrase.index("`[retro] attended_capture_cap_ms`") < phrase.index("see ")
 
     state = {
         "last_reason": "deadline",
@@ -2479,10 +2474,9 @@ def test_deadline_remedy_names_the_attended_lever():
         "files_on_disk": 51,
     }
     blocker = statusflow._host_usage_blocker("codex", state, readiness="ready")
-    # `safe_str` escapes the Rich markup bracket, so the display form is `\[retro]`.
     assert "Run `mm push` to refresh usage and warm cold readers." in blocker
     assert "host_usage_autopush_budget_ms" not in blocker
-    assert "raise `\\[retro] attended_capture_cap_ms`" in blocker
+    assert "An attended push reads to completion" in blocker
     assert blocker.endswith("(first observed 2026-11-01 UTC)")
     # The push-time notice passes no evidence and stays as it was.
     notice = events_tail._host_skip_phrase("codex", "deadline", readiness="ready")
@@ -2564,11 +2558,11 @@ def test_complete_read_after_deadline_republishes_missed_days(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize("reader", ["codex", "muse"])
-def test_attended_deadline_does_not_promise_escaping_its_own_budget(reader):
+def test_attended_deadline_reports_failed_warm_retry(reader):
     background = events_tail._host_skip_phrase(reader, "deadline", readiness="ready")
     attended = events_tail._host_skip_phrase(reader, "deadline", readiness="ready", attended=True)
     assert "can warm cold readers" in background
-    assert "Attended warming also exhausted its allowance" in attended
+    assert "The warm retry did not finish" in attended
     assert "mm diag" in attended and "without that budget" not in attended
 
 
@@ -2611,7 +2605,7 @@ def test_deadline_wording_follows_whether_the_caller_could_warm(
         assert "Attended warming also exhausted" not in text
     else:
         assert warms == ["codex"]
-        assert "Attended warming also exhausted its allowance" in text
+        assert "The warm retry did not finish" in text
         assert "can warm cold readers" not in text
 
 
@@ -2772,42 +2766,32 @@ class TestCaptureBudget85A:
             4000,
             "config",
         )
-        assert events_tail.resolve_attended_capture_cap({}) == (30000, "default")
-        assert events_tail.resolve_attended_capture_cap({"retro": {}}) == (30000, "default")
-        assert events_tail.resolve_attended_capture_cap(
+        assert events_tail.resolve_catchup_scan_cap({}) == (30000, "default")
+        assert events_tail.resolve_catchup_scan_cap(
             {"retro": {"attended_capture_cap_ms": 15000}}
-        ) == (15000, "config")
-        assert events_tail.resolve_attended_capture_cap(
-            {"retro": {"capture_budget_ms": 45000}}
-        ) == (45000, "config")
-        assert events_tail.resolve_attended_capture_cap(
-            {"retro": {"capture_budget_ms": 4000, "attended_capture_cap_ms": 4000}}
-        ) == (4000, "config")
+        ) == (30000, "default")
+        assert events_tail.resolve_catchup_scan_cap({"retro": {"capture_budget_ms": 45000}}) == (
+            45000,
+            "config",
+        )
 
-    def test_capture_budget_takes_precedence_over_legacy_interactive(self, monkeypatch, tmp_path):
-        # Sweep keeps the legacy value, capped inside the capture phase
-        # (three fifths of total attended cap, or capture_budget_ms when equal / scan_cap=False).
+    def test_bounded_sweep_for_init_and_catchup(self, monkeypatch):
         config = {"retro": {"capture_budget_ms": 4000, "host_usage_interactive_budget_ms": 300}}
         assert events_tail.resolve_host_read_budget(config, interactive=True) == (
             300,
             "config",
         )
+        # Init caps its sweep at three fifths of capture_budget_ms.
         assert events_tail.resolve_host_read_budget(
-            {"retro": {"capture_budget_ms": 400, "attended_capture_cap_ms": 400}},
-            interactive=True,
+            {"retro": {"capture_budget_ms": 400}}, interactive=True, scan_cap=False
         ) == (240, "config")
-        assert events_tail.resolve_host_read_budget(
-            {"retro": {"capture_budget_ms": 4000, "attended_capture_cap_ms": 4000}},
-            interactive=True,
-        ) == (2400, "config")
-        # Default cap (30 s) keeps the 3 s sweep; scan_cap=False (mm init) uses capture_budget_ms.
         assert events_tail.resolve_host_read_budget(
             {"retro": {"capture_budget_ms": 4000}}, interactive=True
         ) == (3000, "config")
         assert events_tail.resolve_host_read_budget(
             {"retro": {"capture_budget_ms": 4000}}, interactive=True, scan_cap=False
         ) == (2400, "config")
-        # T6: attended_capture_cap_ms + host_usage_interactive_budget_ms (without capture_budget_ms)
+        # The removed key cannot override the interactive setting.
         monkeypatch.setattr(events_tail, "_pending_capture_budget_ms", None)
         cap_legacy_cfg = {
             "retro": {
@@ -2819,32 +2803,7 @@ class TestCaptureBudget85A:
             900,
             "config",
         )
-        assert events_tail._pending_capture_budget_ms == 15000
-
-        seen: dict = {}
-        real_capture = events_tail._capture_event_snapshots
-
-        def spy(*args, **kwargs):
-            seen.update(kwargs)
-            return real_capture(*args, **kwargs)
-
-        monkeypatch.setattr(events_tail, "_capture_event_snapshots", spy)
-        monkeypatch.setattr(events_tail, "_attended_host_elapsed_s", 1.0)
-        sources = [{"name": "mm-events", "path": str(tmp_path / "mm-events")}]
-        events_tail._run_events_tail(
-            cap_legacy_cfg,
-            sources,
-            "dev-a",
-            dry_run=False,
-            quiet=False,
-            suppress_host_capture=True,
-        )
-        assert seen["session_deadline"] is not None
-        assert seen["budget_ms"] == 14000
-        assert seen["git_budget_ms"] == min(
-            _mm_events.git_walk_budget_ms(quiet=False, since=seen["since"]) + (15000 - 5000),
-            14000,
-        )
+        assert events_tail._pending_capture_budget_ms is None
 
     def test_legacy_budgets_preserved_without_capture_budget(self):
         assert events_tail.resolve_host_read_budget({"retro": {}}, interactive=True) == (
@@ -2870,9 +2829,10 @@ class TestCaptureBudget85A:
         )
 
     def test_warm_retry_bounded_by_capture_phase(self, monkeypatch):
-        """With capture configured, warm gets only the remaining phase budget."""
-        eq_config = {"retro": {"capture_budget_ms": 1000, "attended_capture_cap_ms": 1000}}
-        host_budget_ms, _ = events_tail.resolve_host_read_budget(eq_config, interactive=True)
+        """Init and background warm retries still respect their phase budget."""
+        host_budget_ms, _ = events_tail.resolve_host_read_budget(
+            {"retro": {"capture_budget_ms": 1000}}, interactive=True, scan_cap=False
+        )
         budgets: list[float] = []
 
         def warm(*, reader="codex", budget_s=5.0):
@@ -2888,7 +2848,7 @@ class TestCaptureBudget85A:
             warm_host_cache=lambda _name: None,
         )
         assert budgets, "warm retry did not run"
-        # Phase is three fifths of 1000 ms when cap == capture; instant sweep leaves <= 0.6 s.
+        # Init reserves three fifths of 1000 ms.
         assert all(0.0 < budget <= 0.6 for budget in budgets)
 
         budgets.clear()
@@ -2906,50 +2866,16 @@ class TestCaptureBudget85A:
         # Under the 30 s default cap, the host phase is 18 s (three fifths of 30 s).
         assert all(0.6 < budget <= 18.0 for budget in budgets)
 
-    def test_default_partition_fits_inside_capture_budget(self, monkeypatch, tmp_path):
-        """Track 101A + 124A: equality config keeps the 5 s partition (3 s host + 2 s tail);
-        default cap extends the attended total to 30 s (18 s host phase + 12 s tail floor)."""
-        assert events_tail.resolve_host_read_budget({}, interactive=True) == (3000, "default")
-        assert events_tail._host_phase_ms(5000) == 3000
-        assert events_tail._host_phase_ms(30000) == 18000
-        assert events_tail._host_phase_ms(1) == 1
-
-        seen = {}
-        real_capture = events_tail._capture_event_snapshots
-
-        def spy(*args, **kwargs):
-            seen.update(kwargs)
-            return real_capture(*args, **kwargs)
-
-        monkeypatch.setattr(events_tail, "_capture_event_snapshots", spy)
-        sources = [{"name": "mm-events", "path": str(tmp_path / "mm-events")}]
-        eq_cfg = {"retro": {"capture_budget_ms": 5000, "attended_capture_cap_ms": 5000}}
-
-        monkeypatch.setattr(events_tail, "_attended_host_elapsed_s", 3.0)
-        events_tail._run_events_tail(
-            eq_cfg, sources, "dev-a", dry_run=False, quiet=False, suppress_host_capture=True
+        budgets.clear()
+        events_tail._capture_host_snapshot(
+            "dev-a",
+            readers,
+            host_budget_ms=events_tail.attended_push_host_budget(),
+            warm_host_cache=lambda _name: None,
         )
-        assert seen["budget_ms"] == 2000, "equality config: suppressed tail after 3.0 s keeps 2 s"
+        assert len(budgets) == 1 and budgets[0] > 60
 
-        monkeypatch.setattr(events_tail, "_attended_host_elapsed_s", None)
-        events_tail._run_events_tail(
-            eq_cfg, sources, "dev-a", dry_run=False, quiet=False, suppress_host_capture=False
-        )
-        assert seen["budget_ms"] == 2000, "equality config: unsuppressed tail keeps two fifths"
-
-        monkeypatch.setattr(events_tail, "_attended_host_elapsed_s", 3.0)
-        events_tail._run_events_tail(
-            {}, sources, "dev-a", dry_run=False, quiet=False, suppress_host_capture=True
-        )
-        assert seen["budget_ms"] == 27000, "default cap: suppressed tail after 3.0 s keeps 27 s"
-
-        monkeypatch.setattr(events_tail, "_attended_host_elapsed_s", None)
-        events_tail._run_events_tail(
-            {}, sources, "dev-a", dry_run=False, quiet=False, suppress_host_capture=False
-        )
-        assert seen["budget_ms"] == 12000, "default cap: unsuppressed tail keeps two fifths (12 s)"
-
-    def test_push_help_states_three_fifths_share(self):
+    def test_push_help_states_one_run_rule(self):
         import re
 
         from typer.testing import CliRunner
@@ -2960,10 +2886,9 @@ class TestCaptureBudget85A:
         assert result.exit_code == 0
         raw = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", result.stdout)
         flat = " ".join(raw.replace("│", " ").split())
-        assert "three fifths of the attended scan cap" in flat
-        assert "default thirty seconds" in flat
-        assert "retro.attended_capture_cap_ms" in flat
-        assert "at most half of the capture budget" not in flat
+        assert "run to completion in one push" in flat
+        assert "no overall time cap" in flat
+        assert "retro.attended_capture_cap_ms" not in flat
 
     @staticmethod
     def _spy_sweeps(monkeypatch):
@@ -3095,20 +3020,10 @@ class TestCaptureBudget85A:
         )
         assert seen["deadline_s"] == 1.25
 
-    def test_attended_elapsed_recorded_for_tail(self, monkeypatch):
-        monkeypatch.setattr(events_tail, "_attended_host_elapsed_s", None)
-        readers = (("codex", lambda *, deadline: _complete()),)
-        events_tail._capture_host_snapshot(
-            "dev-a",
-            readers,
-            host_budget_ms=500,
-            warm_host_cache=lambda _name: None,
-        )
-        assert events_tail._attended_host_elapsed_s is not None
-        assert events_tail._attended_host_elapsed_s >= 0.0
-
-    def test_tail_passes_one_absolute_deadline(self, monkeypatch, tmp_path):
-        """Git, token warm and session walk share one tail deadline (d1/d4)."""
+    @pytest.mark.parametrize(
+        "retro", [{}, {"capture_budget_ms": 4000}, {"host_usage_interactive_budget_ms": 900}]
+    )
+    def test_attended_tail_has_no_partition(self, monkeypatch, tmp_path, retro):
         seen = {}
         real_capture = events_tail._capture_event_snapshots
 
@@ -3117,10 +3032,8 @@ class TestCaptureBudget85A:
             return real_capture(*args, **kwargs)
 
         monkeypatch.setattr(events_tail, "_capture_event_snapshots", spy)
-        monkeypatch.setattr(events_tail, "_attended_host_elapsed_s", 1.0)
-        events_root = tmp_path / "mm-events"
-        sources = [{"name": "mm-events", "path": str(events_root)}]
-        config = {"retro": {"capture_budget_ms": 4000, "attended_capture_cap_ms": 4000}}
+        sources = [{"name": "mm-events", "path": str(tmp_path / "mm-events")}]
+        config = {"retro": retro}
         import time as _time
 
         before = _time.monotonic()
@@ -3132,45 +3045,8 @@ class TestCaptureBudget85A:
             quiet=False,
             suppress_host_capture=True,
         )
-        # Elapsed 1s of 4s: tail share is max(1.6s, 3s) from tail start.
-        assert seen["budget_ms"] == 3000
-        assert seen["git_budget_ms"] <= 3000
-        assert before + 2.9 <= seen["session_deadline"] <= _time.monotonic() + 3.0
-        assert events_tail._attended_host_elapsed_s is None
-
-        # Default cap (30 s) with capture_budget_ms=4000: elapsed 1s leaves 29s tail share
-        # and extends git_budget_ms by E = 30000 - 4000 = 26000 ms (500 + 26000 = 26500).
-        seen.clear()
-        monkeypatch.setattr(events_tail, "_attended_host_elapsed_s", 1.0)
-        before_cap = _time.monotonic()
-        events_tail._run_events_tail(
-            {"retro": {"capture_budget_ms": 4000}},
-            sources,
-            "dev-a",
-            dry_run=False,
-            quiet=False,
-            suppress_host_capture=True,
-        )
-        assert seen["budget_ms"] == 29000
-        assert seen["git_budget_ms"] == 26500
-        assert before_cap + 28.9 <= seen["session_deadline"] <= _time.monotonic() + 29.0
-
-    def test_legacy_only_tail_keeps_legacy_budgets(self, monkeypatch, tmp_path):
-        seen = {}
-        real_capture = events_tail._capture_event_snapshots
-
-        def spy(*args, **kwargs):
-            seen.update(kwargs)
-            return real_capture(*args, **kwargs)
-
-        monkeypatch.setattr(events_tail, "_capture_event_snapshots", spy)
-        sources = [{"name": "mm-events", "path": str(tmp_path / "mm-events")}]
-        config = {"retro": {"host_usage_interactive_budget_ms": 900}}
-        events_tail._run_events_tail(
-            config, sources, "dev-a", dry_run=False, quiet=False, suppress_host_capture=True
-        )
-        assert seen["session_deadline"] is None
-        assert seen["budget_ms"] == events_tail.events.WALK_TIME_BUDGET_INTERACTIVE_MS
+        assert seen["budget_ms"] == seen["git_budget_ms"] == events_tail.UNCAPPED_SCAN_MS
+        assert seen["session_deadline"] >= before + events_tail.UNCAPPED_SCAN_MS / 1000
 
     def test_pending_stash_guards(self, monkeypatch):
         import mind_meld.statusflow as statusflow
@@ -3933,16 +3809,16 @@ def test_track_125a_codex_deadline_catching_up_matches_diag_pending_and_failures
     diag = codex_host.codex_usage_diag()
     assert diag["pending"] == 2
 
-    # Only the consented capture notice path fills N from reader_usage_diag.
+    # The attended failure stays distinct from status's retained progress.
     push_phrase = events_tail._capture_skip_phrase("codex", "deadline", attended=True)
+    assert "catching up" not in push_phrase
+    assert "codex deadline" in push_phrase
     expected = (
         f"codex usage catching up ({diag['pending']} left) — "
         "content sync and git/session capture unaffected. "
         f"The next attended mm push continues it; see {HOST_USAGE_CAPTURE_URL}."
     )
-    assert push_phrase == expected
-
-    # Status/diag blocker path (evidence provided) produces the identical N and wording.
+    # Status/diag retain the measured backlog.
     ev = events_tail.HostReadEvidence(
         250, 300, "2026-10-01T00:00:00+00:00", diag["files_cached"], diag["files_on_disk"]
     )
@@ -4080,19 +3956,19 @@ class TestTrack131AHostProgressCarry:
         assert len(rows_zero) == 1
         assert "pending_left" not in rows_zero[0]
 
-        # Attended cli._capture_attended_usage and _run_events_tail(quiet=False) print the same
-        # "4 left" and each call reader_usage_diag once per deadline-dropped reader per capture.
+        # Both attended callers collect the same evidence without promising another push.
         _stub_hosts(monkeypatch, codex=_incomplete("deadline"), muse=muse_ok)
         diag_calls.clear()
         monkeypatch.setattr(_mm_host_registry, "reader_usage_diag", fake_diag)
         cli._capture_attended_usage(cfg, sources, sources, verbose=False)
         err_cli = capsys.readouterr().err
-        assert "codex usage catching up (4 left)" in err_cli
+        assert "codex deadline" in " ".join(err_cli.split()) and "catching up" not in err_cli
         assert diag_calls == ["codex"]
 
         diag_calls.clear()
         deg = events_tail._run_events_tail(cfg, sources, "dev-a", dry_run=False, quiet=False)
-        assert any("codex usage catching up (4 left)" in d for d in deg), deg
+        assert any("codex deadline" in d for d in deg)
+        assert not any("catching up" in d for d in deg)
         assert diag_calls == ["codex"]
 
     def test_unattended_host_carry_lifecycle_and_fail_open_cache_matrix(

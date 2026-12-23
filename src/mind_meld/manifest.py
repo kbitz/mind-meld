@@ -3418,6 +3418,60 @@ def walk_generic_source(
     return files
 
 
+def _walker_source_type(source_config: dict[str, Any]) -> str:
+    return source_config.get("type", "claude")
+
+
+def recheck_held_files(
+    local_manifest: dict[str, Any],
+    source_configs: list[dict[str, Any]],
+    held: dict[str, dict[str, str]],
+    *,
+    max_file_size: int,
+    on_skip: Callable[[str, str], None],
+) -> None:
+    """Promote settled files before injecting prior entries into a strict scan.
+
+    Only walker-approved paths enter reasons. Enumeration candidates may be
+    directories or fail later allowlist checks and must never be read here.
+    Use the original scan root and the same strict revision/privacy checks.
+    """
+    for cfg in source_configs:
+        name = cfg["name"]
+        reasons = held.get(name)
+        if not reasons:
+            continue
+        source = local_manifest["sources"][name]
+        base = Path(source["base_path"])
+        source_type = _walker_source_type(cfg)
+        holds = SourceHolds(reasons=reasons)
+        for rel in list(reasons):
+            try:
+                path = base / rel
+                if nested_repo_root(path.parent, base, strict=True, source_name=name):
+                    continue
+                result = _record_file(
+                    path,
+                    base,
+                    max_file_size,
+                    on_skip,
+                    exclude_patterns=cfg.get("exclude_patterns"),
+                    include_patterns=cfg.get("include_patterns")
+                    if source_type == "generic"
+                    else None,
+                    strict=True,
+                    source_name=name,
+                    source_type=source_type,
+                    holds=holds,
+                )
+            except SnapshotError:
+                # A failed optional check cannot displace an accepted hold.
+                continue
+            if result is not None:
+                source["files"][rel] = result[1]
+                del reasons[rel]
+
+
 def walk_source(
     source_config: dict[str, Any],
     max_file_size: int = 52_428_800,
@@ -3451,7 +3505,7 @@ def walk_source(
     Returns:
         Tuple of (resolved_base_path_str, files_dict).
     """
-    source_type = source_config.get("type", "claude")
+    source_type = _walker_source_type(source_config)
     base_path = str(Path(source_config["path"]).expanduser().resolve())
 
     if source_type == "claude":
