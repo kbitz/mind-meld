@@ -4,10 +4,10 @@ Extracted module: never imports ``cli``, ``core``, or any ``*flow`` module.
 Runs capture-only catch-up after a deadline-stopped ``mm autopush``:
   - Step 1 (under L1 ``capture-catchup.lock``, outside L2 ``mind-meld.lock``):
     warms cold or deadline-stopped private host and Claude token caches with
-    attended budgets and per-reader/per-dir consent rechecks.
+    the worker's own budgets and per-reader/per-dir consent rechecks.
   - Step 2 (under L1 -> L2 ``mind-meld.lock`` with bounded ~2 s retry):
     reloads config fresh, verifies ``git-capture-cache.json`` is valid or
-    missing, runs single-phase attended capture, appends local
+    missing, runs bounded capture, appends local
     ``git-snapshot(origin="catchup")``, ``sessions-snapshot``, and
     ``host-usage-snapshot`` rows to ``mm-events`` (no ``mm-push`` row),
     confirms the written Git snapshot on disk before advancing ``repo_cursors``,
@@ -458,7 +458,7 @@ def _warm_step1_caches(
     claude_paths = events_tail._enabled_claude_paths(sources)
     if claude_paths and token_usage.is_cache_cold():
         try:
-            total_ms, _ = events_tail.resolve_attended_capture_cap(cfg)
+            total_ms, _ = events_tail.resolve_catchup_scan_cap(cfg)
             warm_budget_s = max(
                 1.0,
                 min(
@@ -486,13 +486,12 @@ def _attended_tail_budgets(
     *,
     since: datetime,
 ) -> tuple[int, int, int, float | None, int | None, int]:
-    """Compute attended scan-cap budgets matching ``events_tail._run_events_tail``."""
+    """Compute the background worker's own bounded capture budgets."""
     retro = cfg.get("retro")
     legacy_only = (
         isinstance(retro, dict)
         and "host_usage_interactive_budget_ms" in retro
         and "capture_budget_ms" not in retro
-        and "attended_capture_cap_ms" not in retro
     )
     if legacy_only:
         budget_ms = events.WALK_TIME_BUDGET_INTERACTIVE_MS
@@ -502,7 +501,7 @@ def _attended_tail_budgets(
         per_repo_cap_ms: int | None = None
     else:
         capture_ms, _ = events_tail.resolve_capture_budget(cfg)
-        total_ms, _ = events_tail.resolve_attended_capture_cap(cfg)
+        total_ms, _ = events_tail.resolve_catchup_scan_cap(cfg)
         extension_ms = max(0, total_ms - capture_ms)
         budget_ms = max(1, total_ms - events_tail._host_phase_ms(total_ms))
         git_budget_ms = min(

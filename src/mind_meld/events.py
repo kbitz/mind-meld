@@ -83,11 +83,7 @@ WALK_TIME_BUDGET_INTERACTIVE_MS = 500
 WALK_TIME_BUDGET_AUTOPUSH_MS = 250
 ROOT_DISCOVERY_BUDGET_INTERACTIVE_MS = 100
 ROOT_DISCOVERY_BUDGET_AUTOPUSH_MS = 50
-# Attended push with the partitioned tail (Track 106A). A cold index measured
-# about 3.2 s to finish on one Mac when it included a prober Track 116A
-# removed (2.8 s unbounded pass plus a 0.4 s closing pass); 1,500 ms per push
-# finishes it within three pushes, and a warm index costs about 0.1 s of it.
-# The tail deadline still clamps it.
+# Base discovery allowance for the bounded background catch-up worker.
 ROOT_DISCOVERY_BUDGET_ATTENDED_MS = 1500
 MAX_GIT_WORKERS = 8
 PER_REPO_TIMEOUT_FLOOR_MS = 200
@@ -139,8 +135,9 @@ Chosen floors, not measured at the 90-day window.
 in ``mm recapture``, its preview and ``mm refresh-identity``: more than ten
 times the cold-index remainder measured in Track 106A. The per-repository value
 is passed to ``walk_git_projects`` verbatim: no floor, no
-``PER_REPO_TIMEOUT_CAP_MS``, no division by repository count. Push,
-autopush and init pass no override and keep their own budgets."""
+``PER_REPO_TIMEOUT_CAP_MS``, no division by repository count. Attended push uses
+the same per-repository safety limit as its cap. Autopush and init keep
+their own budgets."""
 
 GIT_SNAPSHOT_ORIGIN_RECAPTURE = "recapture"
 """Marker on git-snapshot rows written by ``mm recapture``.

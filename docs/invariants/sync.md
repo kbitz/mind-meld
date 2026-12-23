@@ -6,7 +6,8 @@ Read BEFORE editing any of these:
 - `src/mind_meld/meshflow.py` — `MeshResult` / `run` / `format_share_summary` / `compose_hook_breadcrumb` / `ATTENDED_REQUEST_TIMEOUT_S` / `ATTENDED_PASS_BUDGET_S` / `HOOK_REQUEST_TIMEOUT_S` / `HOOK_PASS_BUDGET_S`
 - `src/mind_meld/syncthing.py` — `SyncthingState` / `read_state` / `PENDING_JOIN_FIX` / `pending_join_message` / `has_valid_device_id_check_digits` / `local_device_id_offline` / `ConfiguredDevice` / `MeshSnapshot` / `SyncthingWriter` / `SyncthingWriter.mesh_snapshot`
 - `src/mind_meld/statusflow.py` — `status` / `_managed_syncthing_record` / `_syncthing_status_lines`
-- `src/mind_meld/cli.py` — `_push_core`
+- `src/mind_meld/cli.py` — `_push_core` / `_HELD_RECHECK_SETTLE_S`
+- `src/mind_meld/manifest.py` — `recheck_held_files`
 - `src/mind_meld/cli.py` — `_sync_success` / `_sync_failure` / `_emit_sync_outcome` / `_owner_action_detail`
 - `src/mind_meld/core.py` — `_SyncProgress` / `_start_sync_progress` / `_sync_progress_scan_callback`
 - `src/mind_meld/core.py` — `_pause_sync_progress` / `_fetch_remote_manifest`
@@ -91,7 +92,7 @@ no messages, source lines, locals, paths or cause messages).
 Push display counts are recomputed from accepted user-file diffs after upload
 holds. Existing content_files/content_changed evidence and GC semantics stay
 unchanged; invocation-only published_content_files, usage_published,
-catching_up_readers, and metadata/selection/repair facts distinguish accepted
+and metadata/selection/repair facts distinguish accepted
 bytes, usage publication, metadata, selection and repair. Usage publication
 (`PushResult.usage_published`, Track 171A) compares newly published own-device
 `mm-events` rows (host usage totals, Claude session totals, Git commits, and
@@ -113,22 +114,11 @@ their delta from the accepted prefix or share the one bounded encrypted-blob
 read budget. If prior bytes are unreadable, changes that depend on those bytes
 remain inconclusive.
 
-Usage publication and deadline-stopped attended host readers
-(`PushResult.catching_up_readers`, in canonical `HOST_USAGE_TOKEN_SOURCES` order)
-render on the lead `Push:`
-outcome line: `; usage published` only when published usage totals or queued
-catch-up data changed (e.g.
-`Push: 10 content changes published; usage published.`,
-`Push: no content changes; usage published.`), `; no new usage` when the lead
-is `no content changes` or readers are catching up without new usage
-(`Push: no content changes; no new usage.`,
-`Push: no content changes; no new usage (Grok catching up).`), and
-`(<readers> catching up)` in
-parentheses when `catching_up_readers` is non-empty (e.g.
-`Push: no content changes; usage published (Grok catching up).`). Non-empty
-leads without changed usage or catching-up readers (including content, metadata,
-selection, or repair pushes whose usage totals did not change, or when
-`mm-events` is disabled) omit the usage clause, and `Push: no enabled sources.`
+The lead outcome includes `; usage published` only when published usage totals
+or queued catch-up data changed. An idle push without new usage prints
+`Push: no content changes; no new usage.` A content, metadata, selection or
+repair outcome without changed usage omits that clause. Reader failures stay
+in diagnostics and never add a catch-up suffix. `Push: no enabled sources.`
 stays unchanged. `--verbose` still prints `Host usage published (manifest accepted).`,
 and `mm status`/`mm diag` still report full publication proof; usage rows are
 never counted as user files. Held counts print on their own outcome line
@@ -1070,11 +1060,35 @@ Publishing scans (`_push_core`, including the mm-events rescan) use strict mode:
 
 **One changing file is held, not a refusal (Track 75A).** `SnapshotChanged(SnapshotError)` (`errors.py`, with `reason` `changed`, `vanished` or `grew`) is the only transient snapshot exception. It comes from `read_file_revision` and `_upload_changed_blobs`, classified at the raise site and never by message text. The reader reports changed, vanished or grew past `max_file_size` *while being read*: a file under the cap at its pre-open lstat and over it at the descriptor is `grew`; over it at both is the unchanged `_FileTooLarge` skip. The per-file lstat in the muse and generic loops separately re-probes `FileNotFoundError` once, then records `vanished` directly when a collector is present or raises plain `SnapshotError` without one. Everything else stays a plain `SnapshotError` and refuses the whole push, so a retry that lands in one of them refuses instead of holding: could not be read, directory enumeration (including a discovered directory that vanishes and `.extend-root` marker discovery), confinement (symlink, non-regular file, hardlink privacy), missing previously published roots, and still-present omissions. The subclass keeps every `except SnapshotError` handler, pull's included, unchanged.
 
-Each site re-reads **once**, counted exactly: scan read 1 in `_record_file`, immediate read 2; upload read 1 is the verify read, read 2 is deferred to the end of that source's upload loop (the other uploads are the settle delay; no sleep; there is no read 3). A verified read 2 publishes *its own* revision, which need not equal read 1 or the scan: at upload its blob is keyed by its own digest and `_upload_changed_blobs` returns the replacement entry in `UploadOutcome.patches` (a read-2 digest equal to the scanned one is an idempotent put plus an mtime-only republish, no special case). A file still changing after read 2 is **held** when the caller passed a collector (`build_manifest_v2(held=..., held_candidates=...)`, opt-in like `nested_roots`; status and diff pass none, and a transient without one raises after its retry). A hold leaves the previously published version in place: the file keeps its accepted prior entry (no upload, no tombstone), or, if it was never published, is left out. Only the accepted prior entry is ever carried, never a first-scan revision: that revision's blob is not stored until the upload loop, so carrying it would publish a dangling entry. The same file is therefore never both held and re-uploaded, and a held scan path reads as unchanged and cannot be held again at upload.
+Each read has one retry. At scan time `_record_file` retries immediately.
+At upload the verify read can defer its retry to the end of that source's
+upload loop. A verified retry publishes its own revision. The upload uses
+that revision's digest for the blob and returns the replacement entry in
+`UploadOutcome.patches`. After two transient reads, a strict scan with a
+collector records a hold. Without a collector a transient still raises.
+
+**Attended recheck (O1.3).** Only a real attended push waits
+`cli._HELD_RECHECK_SETTLE_S` (0.5 s) once per pass with holds. No holds means
+no wait and no extra file reads. Hooks and previews skip the recheck.
+
+- After the main scan and the mm-events rescan, before injecting prior
+  entries, `manifest.recheck_held_files` tries each path in `SourceHolds.reasons`
+  through the same strict read and retry. Use the scanned base and walker
+  type, enforce exclusions, nested checkout and hard-link privacy checks,
+  and keep a hold if verification fails. Never promote enumeration candidates
+  here. They may not have passed the source's allowlist. A settled file
+  enters the normal diff, deletion proof and change gate even as the only change.
+- After uploading every source, recheck only upload holds with their original
+  scan entries via `_upload_changed_blobs`. Apply final patches and counts once,
+  before reconciling tombstones and serializing the manifest. A stable file
+  publishes only under its verified digest. A file still changing or absent
+  keeps its accepted prior entry, or stays omitted if new. A missing file's
+  deletion waits for the next push. Never carry unuploaded scan bytes.
+  Keep the existing held count and verbose reasons, with no extra notice.
 
 Hold eligibility is exactly `not recovering_from_corrupt` (`fetch.status == "corrupt"` or `fetch.conflict_copies_only` or `fetch.vanished`). `ok` holds at the fetched entry; `missing` (first push, not recovery) holds by omission; a recovered prior (sidecar, peers or conflict copies) was never accepted as-is, so there the retry still runs and settles normally, but a still-changing file refuses, naming the file and the fix. `_push_core` passes no collector under recovery and `_upload_changed_blobs(allow_hold=False)` re-raises. Held-file injection (`_inject_held_entries`, one helper for the scan and the rescan) runs after the unselected/exclude filters, the symlink prior-drop and the nested-checkout freeze, and before the omission proof and tombstones: it skips frozen, excluded and tombstoned paths (pruned, never counted: excluded or deleted, not waiting), needs no blob-exists probe (parity with the accepted freeze path), and so needs no omission-proof exemption (the proof skips locally present paths). A hold candidate is a scandir entry that vanished between its listing and its stat; it is re-lstat'ed at injection: still missing and an exact prior file holds at the prior, still missing under a prior directory refuses (an unenumerated subtree cannot be proven tombstone-safe), still missing and neither is omitted, present again in any form refuses.
 
-The mm-events rescan replaces its sources, so it takes their holds from its own scan: a path it reads cleanly leaves the held set and uploads normally, a path it holds keeps its accepted prior entry (or is left out), and a held path under a checkout the rescan reports moves to frozen handling (held and frozen stay disjoint; upload skips both). An upload-time hold puts no blob and skips only that file: the loop continues and the manifest still publishes the rest. Its entry is patched back to the accepted prior entry (or removed) and read-2 patches are applied **before the manifest is serialized**, so the manifest never advertises a blob that was not put. After upload holds, tombstones are reconciled against those final entries: a recreated file that could not publish keeps its accepted deletion and is not counted as waiting. Counters describe published bytes: upload holds leave `total_new`/`total_modified` by fresh-diff membership, and `content_files` only for non-mm-internal sources; `content_changed` is the pre-upload gate fact and is not recomputed.
+The mm-events rescan replaces its sources, so it takes their holds from its own scan: a path it reads cleanly leaves the held set and uploads normally, a path it holds keeps its accepted prior entry (or is left out), and a held path under a checkout the rescan reports moves to frozen handling (held and frozen stay disjoint; upload skips both). A final upload-time hold puts no blob and skips only that file: the loop continues and the manifest still publishes the rest. Its entry is patched back to the accepted prior entry (or removed) and read-2 patches are applied **before the manifest is serialized**, so the manifest never advertises a blob that was not put. After upload holds, tombstones are reconciled against those final entries: a recreated file that could not publish keeps its accepted deletion and is not counted as waiting. Counters describe published bytes: upload holds leave `total_new`/`total_modified` by fresh-diff membership, and `content_files` only for non-mm-internal sources; `content_changed` is the pre-upload gate fact and is not recomputed.
 
 | State | What you see | What to do |
 |---|---|---|
@@ -1108,7 +1122,7 @@ can be held.
 
 **mm-events ownership (Tracks 59A/60A).** The default `~/.local/share/mind-meld` root is mm-owned: a missing root, a present root with `events/` gone, or individual missing event files represent deletions. A real push creates the default root at 0700 and publishes that snapshot, including its usual new activity row. A missing **custom** mm-events root is never created: push warns with the folder and remedies, drops that source's prior entries without new tombstones, preserves existing tombstones, skips the events tail, and publishes the other sources. Autopush records the same warning as a degraded breadcrumb. When the custom folder returns, the next push publishes it again. User-source missing-root refusal is unchanged.
 
-`_upload_changed_blobs` verifies the upload revision against the scanned digest, size, and mtime **before** `backend.put`. A mismatch, a vanished file or growth past the cap is queued, re-read once after the rest of that source has uploaded, and then either published as its own revision (patched entry) or held (no blob put); it never uploads bytes under a digest they do not match, and a non-transient failure aborts at once. Earlier correctly keyed encrypted blobs may remain as orphans. The encrypted manifest is the commit boundary; last_seen, sidecar, and conflict cleanup run only after that put.
+`_upload_changed_blobs` verifies the upload revision against the scanned digest, size, and mtime **before** `backend.put`. A mismatch, a vanished file or growth past the cap is queued, re-read once after the rest of that source has uploaded, and then either published as its own revision (patched entry) or held for the recheck (no blob put). It never uploads bytes under a digest they do not match, and a non-transient failure aborts at once. Earlier correctly keyed encrypted blobs may remain as orphans. The encrypted manifest is the commit boundary; last_seen, sidecar, and conflict cleanup run only after that put.
 
 Attended host capture's publication evidence runs immediately after that
 manifest put. `PushResult.content_accepted` is recorded at the put, so a later

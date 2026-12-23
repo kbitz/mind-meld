@@ -3302,7 +3302,7 @@ class TestResumableProjectIndex:
         assert events.discover_git_roots(config, persist=True).roots == tuple(roots)
 
 
-def test_three_budget_limited_pushes_finish_index_git_and_identity(tmp_path, monkeypatch):
+def test_one_attended_push_finishes_slow_index_git_and_identity(tmp_path, monkeypatch):
     from mind_meld import events_tail, identity
 
     config, _directories, roots = TestResumableProjectIndex.projects(tmp_path, monkeypatch)
@@ -3311,20 +3311,14 @@ def test_three_budget_limited_pushes_finish_index_git_and_identity(tmp_path, mon
     source = {"name": "mm-events", "path": str(tmp_path / "activity"), "type": "generic"}
     sources = [*config["sync"]["sources"], source]
     config["sync"]["sources"] = sources
-    # Bound discovery deterministically to one new directory per push. Git
-    # workers still read real repositories and append real event batches.
+    # Simulate slow discovery while walking real repositories.
     clock = [0.0]
     monkeypatch.setattr(events.time, "monotonic", lambda: clock[0])
     reader = events._read_cwd_from_latest_jsonl
 
     def one_directory(directory, **kwargs):
         result = reader(directory, **kwargs)
-        # Reach the attended discovery deadline (Track 106A: 1,500 ms + cap extension)
-        # exactly, still inside the tail deadline so the git walk is not aborted.
-        extension_s = (
-            events_tail.DEFAULT_ATTENDED_CAPTURE_CAP_MS - events_tail.DEFAULT_CAPTURE_BUDGET_MS
-        ) / 1000.0
-        clock[0] = events.ROOT_DISCOVERY_BUDGET_ATTENDED_MS / 1000.0 + extension_s
+        clock[0] += 35
         return result
 
     monkeypatch.setattr(events, "_read_cwd_from_latest_jsonl", one_directory)
@@ -3341,17 +3335,13 @@ def test_three_budget_limited_pushes_finish_index_git_and_identity(tmp_path, mon
         return real_write_push_event(events_dir, device_id, rows, **kwargs)
 
     monkeypatch.setattr(events, "write_push_event", record_and_write)
-    for push in range(3):
-        clock[0] = 0.0
-        events_tail._run_events_tail(
-            config, sources, "dev-a", dry_run=False, quiet=False, suppress_host_capture=True
-        )
-        row = events.latest_mm_push_row(tmp_path / "activity" / "events", "dev-a")
-        assert row is not None
-        assert row["git_capture"]["discovery"] == ("partial" if push < 2 else "complete")
-        assert row["git_capture"]["walk_budget_aborts"] == 0
-        if push < 2:
-            assert not json.loads(identity.CACHE_PATH.read_text())["refreshed_at"]
+    events_tail._run_events_tail(
+        config, sources, "dev-a", dry_run=False, quiet=False, suppress_host_capture=True
+    )
+    row = events.latest_mm_push_row(tmp_path / "activity" / "events", "dev-a")
+    assert row is not None
+    assert row["git_capture"]["discovery"] == "complete"
+    assert row["git_capture"]["walk_budget_aborts"] == 0
     assert json.loads(identity.CACHE_PATH.read_text())["refreshed_at"]
     cache = events.read_git_capture_cache()
     assert set(cache["repo_cursors"]) == {str(root) for root in roots}
@@ -4142,15 +4132,13 @@ def test_recapture_walks_with_its_own_budget(tmp_path, monkeypatch, argv):
     first_budget, first_kw = walks[0]
     assert first_budget == events.RECAPTURE_WALK_BUDGET_MS
     assert first_kw["per_repo_timeout_ms"] == events.RECAPTURE_PER_REPO_TIMEOUT_MS
-    # The ordinary push inside a real recapture keeps the attended push cap budget.
+    # Recapture's inner publication has the ordinary attended push limits.
     from mind_meld import events_tail
 
-    max_push_walk_ms = events.WALK_TIME_BUDGET_INTERACTIVE_MS + (
-        events_tail.DEFAULT_ATTENDED_CAPTURE_CAP_MS - events_tail.DEFAULT_CAPTURE_BUDGET_MS
-    )
     for budget, kw in walks[1:]:
         assert "per_repo_timeout_ms" not in kw
-        assert budget <= max_push_walk_ms < events.RECAPTURE_WALK_BUDGET_MS
+        assert kw["per_repo_cap_ms"] == events.RECAPTURE_PER_REPO_TIMEOUT_MS
+        assert events.RECAPTURE_WALK_BUDGET_MS < budget <= events_tail.UNCAPPED_SCAN_MS
 
 
 def test_push_and_autopush_walk_budgets_and_cap_are_unchanged(tmp_path, monkeypatch):
@@ -4192,30 +4180,19 @@ def test_push_and_autopush_walk_budgets_and_cap_are_unchanged(tmp_path, monkeypa
     ]
     assert timeouts == [2000]
 
-    # Equality config (cap == capture) reproduces the 500 ms walk budget and 2000 ms per-repo cap.
-    walks.clear()
-    timeouts.clear()
-    eq_cfg = {"retro": {"capture_budget_ms": 5000, "attended_capture_cap_ms": 5000}}
-    events_tail._run_events_tail(
-        eq_cfg, sources, "dev-a", dry_run=False, quiet=False, suppress_host_capture=True
-    )
-    assert [(budget, "per_repo_timeout_ms" in kw) for budget, kw in walks] == [(500, False)]
-    assert timeouts == [2000]
-
-    # Default attended cap (30 s) extends the attended walk budget by E = 25000 ms (25500 ms)
-    # and the per-repo timeout cap to 27000 ms.
-    walks.clear()
-    timeouts.clear()
-    events_tail._run_events_tail(
-        {}, sources, "dev-a", dry_run=False, quiet=False, suppress_host_capture=True
-    )
-    assert [(budget, "per_repo_timeout_ms" in kw) for budget, kw in walks] == [(25500, False)]
-    assert timeouts == [27000]
+    # Neither a legacy cap nor the init setting limits attended push.
+    for cfg in ({}, {"retro": {"capture_budget_ms": 5000, "attended_capture_cap_ms": 5000}}):
+        walks.clear()
+        timeouts.clear()
+        events_tail._run_events_tail(
+            cfg, sources, "dev-a", dry_run=False, quiet=False, suppress_host_capture=True
+        )
+        assert len(walks) == 1
+        assert events.RECAPTURE_WALK_BUDGET_MS < walks[0][0] <= events_tail.UNCAPPED_SCAN_MS
+        assert timeouts == [events.RECAPTURE_PER_REPO_TIMEOUT_MS]
 
 
-def test_repo_slower_than_old_cap_is_captured_by_recapture_and_skipped_by_push(
-    tmp_path, monkeypatch
-):
+def test_repo_slower_than_old_cap_is_captured_by_recapture_and_push(tmp_path, monkeypatch):
     from mind_meld import events_tail
 
     sources = _recapture_test_sources(tmp_path)
@@ -4224,8 +4201,7 @@ def test_repo_slower_than_old_cap_is_captured_by_recapture_and_skipped_by_push(
     _init_git_repo(repo)
     _seed_commit(repo)
     _stub_discovery_to(monkeypatch, repo)
-    # The old 2 s cap plus a margin chosen here: slower than equality/autopush allows,
-    # inside the default 30 s attended cap and recapture's 30 s.
+    # Outside autopush's allowance but inside the per-repo safety timeout.
     _put_slow_git_first_on_path(tmp_path, monkeypatch, events.PER_REPO_TIMEOUT_CAP_MS / 1000 + 0.5)
 
     prepared = events_tail._prepare_recapture(
@@ -4238,7 +4214,7 @@ def test_repo_slower_than_old_cap_is_captured_by_recapture_and_skipped_by_push(
     assert row["skipped"] == []
     assert [c["subject"] for p in row["projects"] for c in p["commits"]] == ["seed"]
 
-    # Default attended cap captures the slow repo in one push.
+    # Attended push captures the slow repo in one run.
     attended_deg = events_tail._run_events_tail(
         {}, sources, "dev-a", dry_run=False, quiet=False, suppress_host_capture=True
     )
@@ -4249,34 +4225,23 @@ def test_repo_slower_than_old_cap_is_captured_by_recapture_and_skipped_by_push(
     assert attended_snap["skipped"] == []
     assert [c["subject"] for p in attended_snap["projects"] for c in p["commits"]] == ["seed"]
 
-    # Equality-config attended push and autopush still skip it.
-    eq_cfg = {"retro": {"capture_budget_ms": 5000, "attended_capture_cap_ms": 5000}}
-    for cfg, quiet in ((eq_cfg, False), ({}, True)):
-        degradations = events_tail._run_events_tail(
-            cfg, sources, "dev-a", dry_run=False, quiet=quiet, suppress_host_capture=True
-        )
-        expected = (
-            "git walk dropped 1 repositories" if quiet else "git capture catching up (1 left)"
-        )
-        assert any(expected in d or "git walk dropped 1 repositories" in d for d in degradations), (
-            degradations
-        )
-        snapshot = events.latest_event_rows(events_dir, "dev-a", {"git-snapshot"}).rows[
-            "git-snapshot"
-        ]
-        assert snapshot["projects"] == []
-        assert len(snapshot["skipped"]) == 1
-        assert "path" not in snapshot["skipped"][0]
-        # One repository hits the walk deadline first; a stalled host can land on the timeout.
-        assert snapshot["skipped"][0]["reason"] in {
-            events.WALK_SKIP_BUDGET_ABORT,
-            events.WALK_SKIP_TIMEOUT,
-        }
+    # Autopush still skips it.
+    degradations = events_tail._run_events_tail(
+        {}, sources, "dev-a", dry_run=False, quiet=True, suppress_host_capture=True
+    )
+    assert any("git walk dropped 1 repositories" in d for d in degradations), degradations
+    snapshot = events.latest_event_rows(events_dir, "dev-a", {"git-snapshot"}).rows["git-snapshot"]
+    assert snapshot["projects"] == []
+    assert len(snapshot["skipped"]) == 1
+    assert "path" not in snapshot["skipped"][0]
+    # One repository hits the walk deadline first; a stalled host can land on the timeout.
+    assert snapshot["skipped"][0]["reason"] in {
+        events.WALK_SKIP_BUDGET_ABORT,
+        events.WALK_SKIP_TIMEOUT,
+    }
 
 
-def test_recapture_advice_loop_reproduced_under_equality_and_closed_by_default_cap(
-    tmp_path, monkeypatch
-):
+def test_slow_repositories_clear_status_and_diag_in_one_attended_push(tmp_path, monkeypatch):
     from mind_meld import events_tail, statusflow
 
     sources = _recapture_test_sources(tmp_path)
@@ -4291,87 +4256,31 @@ def test_recapture_advice_loop_reproduced_under_equality_and_closed_by_default_c
         "discover_git_roots",
         lambda *_a, **_kw: events.GitRootDiscovery([repo_a, repo_b], []),
     )
-    # Each repo takes ~0.7 s: slower than the 500 ms walk budget, well within the 30 s cap.
+    # Each repo takes longer than the old 500 ms walk budget.
     _put_slow_git_first_on_path(tmp_path, monkeypatch, 0.7)
 
-    eq_cfg = {
+    config = {
         "sync": {"sources": sources},
         "retro": {"capture_budget_ms": 5000, "attended_capture_cap_ms": 5000},
     }
-    default_cfg = {"sync": {"sources": sources}}
     disc_dict = {"roots": [str(repo_a.resolve()), str(repo_b.resolve())]}
 
-    # 1. Equality-config push aborts both repos on the 500 ms walk budget.
-    deg1 = events_tail._run_events_tail(
-        eq_cfg, sources, "dev-a", dry_run=False, quiet=False, suppress_host_capture=True
+    degradations = events_tail._run_events_tail(
+        config, sources, "dev-a", dry_run=False, quiet=False, suppress_host_capture=True
     )
-    assert any("git capture catching up (2 left)" in d for d in deg1), deg1
-    rows_step1 = [
+    assert degradations == []
+    rows = [
         json.loads(line)
         for p in sorted(events_dir.glob("dev-a-*.jsonl"))
         for line in p.read_text(encoding="utf-8").splitlines()
         if line.strip()
     ]
-    for row in rows_step1[-2:]:
-        assert row["type"] in ("git-snapshot", "mm-push")
-        assert row["git_capture"]["pending_left"] == 2
-    assert events_tail._read_capture_progress("dev-a").git == 2
-
-    # 2. Recapture succeeds with its 120 s budget and advances both per-repo cursors.
-    recap_since = datetime.now(timezone.utc) - timedelta(days=7)
-    prepared = events_tail._prepare_recapture(eq_cfg, sources, "dev-a", since=recap_since)
-    assert prepared is not None
-    assert prepared.walk_budget_aborts == 0
-    assert prepared.walk_errors == 0
-    events.write_push_event(events_dir, "dev-a", prepared.git_rows)
-    events_tail._commit_recorded_git_rows(
-        events_dir,
-        "dev-a",
-        prepared.git_rows,
-        since=recap_since,
-        complete=True,
-    )
-    cache_after_recap = events.read_git_capture_cache()
-    assert cache_after_recap["incomplete_streak"] == 0
-    assert set(cache_after_recap["repo_cursors"]) == {
-        str(repo_a.resolve()),
-        str(repo_b.resolve()),
-    }
-
-    # 3. Subsequent equality-config pushes (500 ms walk budget) still run git log per repo
-    # and abort on budget (walk_budget_aborts=2, walk_errors=0, pending_repos=2), emitting
-    # the catching-up degradation on every push and re-triggering status recapture advice.
-    for _ in range(3):
-        deg2 = events_tail._run_events_tail(
-            eq_cfg, sources, "dev-a", dry_run=False, quiet=False, suppress_host_capture=True
-        )
-        assert any(
-            "git capture catching up (2 left) — the next attended mm push continues it" in d
-            for d in deg2
-        ), deg2
-    diag_loop = statusflow._collect_git_capture_diag(eq_cfg, "dev-a", disc_dict)
-    assert diag_loop["recorded"]["walk_budget_aborts"] == 2
-    assert diag_loop["recorded"]["walk_errors"] == 0
-    assert diag_loop["fresh"]["pending_repos"] == 2
-    assert events.read_git_capture_cache()["incomplete_streak"] == 3
-
-    # 4. Under the default 30 s attended cap, the next attended push finishes both repos,
-    # emits no git-walk degradation, advances cursors, and clears mm status / mm diag state.
-    deg3 = events_tail._run_events_tail(
-        default_cfg, sources, "dev-a", dry_run=False, quiet=False, suppress_host_capture=True
-    )
-    assert deg3 == []
-    rows_step4 = [
-        json.loads(line)
-        for p in sorted(events_dir.glob("dev-a-*.jsonl"))
-        for line in p.read_text(encoding="utf-8").splitlines()
-        if line.strip()
-    ]
-    for row in rows_step4[-2:]:
+    assert len(rows) >= 2
+    for row in rows[-2:]:
         assert row["type"] in ("git-snapshot", "mm-push")
         assert "pending_left" not in row["git_capture"]
     assert events_tail._read_capture_progress("dev-a").git is None
-    diag_clear = statusflow._collect_git_capture_diag(default_cfg, "dev-a", disc_dict)
+    diag_clear = statusflow._collect_git_capture_diag(config, "dev-a", disc_dict)
     assert diag_clear["recorded"]["walk_budget_aborts"] == 0
     assert diag_clear["recorded"]["walk_errors"] == 0
     assert diag_clear["fresh"]["pending_repos"] == 0
@@ -4542,18 +4451,16 @@ class TestGitPendingLeftAndProgressCarry131A:
             "discover_git_roots",
             lambda *_a, **_kw: events.GitRootDiscovery([repo_a], []),
         )
-        _put_slow_git_first_on_path(tmp_path, monkeypatch, 0.7)
+        monkeypatch.setattr(
+            events, "_walk_one_repo", lambda *args: (None, events.WALK_SKIP_BUDGET_ABORT)
+        )
         monkeypatch.setattr(
             events,
             "preview_pending_repositories",
             lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("boom")),
         )
-        eq_cfg = {
-            "sync": {"sources": sources},
-            "retro": {"capture_budget_ms": 5000, "attended_capture_cap_ms": 5000},
-        }
         deg = events_tail._run_events_tail(
-            eq_cfg, sources, "dev-a", dry_run=False, quiet=False, suppress_host_capture=True
+            {}, sources, "dev-a", dry_run=False, quiet=False, suppress_host_capture=True
         )
         assert deg  # still reports git degradation
         rows = [

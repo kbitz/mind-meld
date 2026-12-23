@@ -723,10 +723,9 @@ def test_sync_catching_up_details_survive_saved_run_roundtrip():
         "codex",
         "deadline",
         readiness="ready",
-        attended=True,
         evidence=events_tail.HostReadEvidence(files_cached=1, files_on_disk=3),
     )
-    git = events_tail._git_walk_degradation(1, 0, attended=True, pending_left=2)
+    git = "git capture catching up (2 left) — the next attended mm push continues it"
     saved = sync_record(degradations=[host, git, "git capture catching up (2 left) /private/path"])
     attemptlog.write_run("push", saved)
     observed = attemptlog.read_runs()["runs"]["push"]
