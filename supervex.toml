@@ -1,3 +1,6 @@
 [tests]
 fast = ["./bin/check", "--affected"]
 full = ["./bin/check"]
+
+[release]
+bump_policy = "none"
