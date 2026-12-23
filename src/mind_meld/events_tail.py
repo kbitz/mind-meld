@@ -54,7 +54,6 @@ from mind_meld import (
 )
 from mind_meld import config as mm_config
 from mind_meld.config import (
-    DEFAULT_ATTENDED_CAPTURE_CAP_MS,
     DEFAULT_CAPTURE_BUDGET_MS,
     DEFAULT_HOST_USAGE_AUTOPUSH_BUDGET_MS,
     DEFAULT_HOST_USAGE_INTERACTIVE_BUDGET_MS,
@@ -221,21 +220,22 @@ CAPTURE_PROGRESS_MAX_AGE = timedelta(days=7)
 """Maximum age of an attended figure carried onto an unattended capture."""
 
 
+# Finite sentinel for scan APIs where None selects a short default and infinity
+# cannot be rounded or passed to a thread wait. Fits host_usage._MAX_READ_MS.
+# Never expose it as a phase budget. Individual calls keep safety timeouts.
+UNCAPPED_SCAN_MS = 86_400_000
+CATCHUP_SCAN_CAP_MS = 30_000
+
 _pending_capture_budget_ms: int | None = None
-"""Capture total resolved for the next attended host snapshot (Track 85A).
+"""Total for the next host snapshot, consumed once. Init and catch-up split
+their totals. Attended push uses the sentinel for the entire sweep and warm."""
 
-``cli._capture_attended_usage`` passes only ``host_budget_ms`` into
-``_capture_host_snapshot``; the ``resolve_host_read_budget`` call that
-produced it stashes the configured capture total here so the snapshot can
-partition host+warm inside three fifths of it. Consumed (read and cleared) by the
-next ``_capture_host_snapshot`` call; ``None`` keeps legacy warm allowance."""
 
-_attended_host_elapsed_s: float | None = None
-"""Elapsed attended host+warm time, handed to the next ``_run_events_tail``.
-
-Set by ``_capture_host_snapshot`` when an attended warm hook is present and
-consumed by the attended tail in the same push process, so unused host
-budget flows to discovery/git/session capture (Track 85A d5)."""
+def attended_push_host_budget() -> int:
+    """Let every consented reader and cold-cache retry finish."""
+    global _pending_capture_budget_ms
+    _pending_capture_budget_ms = UNCAPPED_SCAN_MS
+    return UNCAPPED_SCAN_MS
 
 
 @contextmanager
@@ -250,63 +250,34 @@ def preserve_pending_capture_budget():
 
 
 def resolve_capture_budget(config: dict) -> tuple[int, str]:
-    """Total attended capture budget and its source (Track 85A).
-
-    ``[retro] capture_budget_ms`` bounds host capture + inline warm plus the
-    events-tail discovery/git/session capture of one attended push
-    (``build_manifest_v2`` scan time is outside it). Unset keeps the 5 s
-    ``DEFAULT_CAPTURE_BUDGET_MS`` default.
-    """
+    """Init backfill budget, catch-up floor and autopush ceiling."""
     retro = config.get("retro")
     if isinstance(retro, dict) and "capture_budget_ms" in retro:
         return retro["capture_budget_ms"], "config"
     return DEFAULT_CAPTURE_BUDGET_MS, "default"
 
 
-def resolve_attended_capture_cap(config: dict) -> tuple[int, str]:
-    """Total attended push scan cap and its source (Track 124A).
-
-    ``[retro] attended_capture_cap_ms`` bounds the total scan time of one
-    attended push (host phase + events tail). Never less than the effective
-    ``capture_budget_ms``; unset keeps the 30 s ``DEFAULT_ATTENDED_CAPTURE_CAP_MS`` default
-    (or the configured ``capture_budget_ms`` when larger).
-    """
-    capture_ms, capture_source = resolve_capture_budget(config)
-    retro = config.get("retro")
-    if isinstance(retro, dict) and "attended_capture_cap_ms" in retro:
-        return max(capture_ms, retro["attended_capture_cap_ms"]), "config"
-    if capture_ms >= DEFAULT_ATTENDED_CAPTURE_CAP_MS:
-        return capture_ms, capture_source
-    return DEFAULT_ATTENDED_CAPTURE_CAP_MS, "default"
+def resolve_catchup_scan_cap(config: dict) -> tuple[int, str]:
+    """Bound background work while the worker holds the sync lock."""
+    capture_ms, source = resolve_capture_budget(config)
+    if capture_ms >= CATCHUP_SCAN_CAP_MS:
+        return capture_ms, source
+    return CATCHUP_SCAN_CAP_MS, "default"
 
 
 def _host_phase_ms(capture_ms: int) -> int:
-    """Host phase (sweep + inline warm) share of an attended capture budget.
-
-    Three fifths (Track 101A; Track 85A used half). At the 5 s default this is
-    3 s, which the 3 s attended default fills, and the events tail keeps the
-    other two fifths plus whatever the host phase leaves unused (one shared
-    capture budget).
-    """
+    """Host phase share of a bounded init or catch-up pass."""
     return max(1, capture_ms * 3 // 5)
 
 
 def resolve_host_read_budget(
     config: dict, *, interactive: bool, scan_cap: bool = True
 ) -> tuple[int, str]:
-    """Effective per-Mac budget and its source, from an already validated config.
+    """Resolve the bounded host sweep for autopush, init or background catch-up.
 
-    Attended: a configured ``capture_budget_ms`` or ``attended_capture_cap_ms``
-    takes precedence over the legacy interactive key and the host phase (sweep
-    + inline warm) gets at most three fifths of the total attended scan limit
-    (``resolve_attended_capture_cap`` when ``scan_cap`` is True, else
-    ``resolve_capture_budget`` for ``mm init`` backfill); the tail keeps the
-    rest plus whatever the host phase leaves unused. The return value is the
-    host SWEEP budget: the legacy interactive value (or its 3000 ms default)
-    capped at that share. With only the legacy key configured, legacy
-    sweep/warm behavior applies unchanged; with no key set, the attended scan
-    cap (or 5000 ms capture default when ``scan_cap`` is False) partitions the
-    phase. Autopush always keeps its own small fixed share.
+    Interactive selects catch-up (scan_cap=True) or init backfill (False).
+    An explicit interactive setting alone keeps its separate warm allowance.
+    Attended push uses attended_push_host_budget instead.
     """
     global _pending_capture_budget_ms
     retro = config.get("retro")
@@ -314,15 +285,9 @@ def resolve_host_read_budget(
         # An autopush resolve never feeds an attended snapshot; do not let a
         # stale stash survive into an unrelated later capture.
         _pending_capture_budget_ms = None
-    if (
-        interactive
-        and isinstance(retro, dict)
-        and ("capture_budget_ms" in retro or (scan_cap and "attended_capture_cap_ms" in retro))
-    ):
+    if interactive and isinstance(retro, dict) and "capture_budget_ms" in retro:
         total_ms = (
-            resolve_attended_capture_cap(config)[0]
-            if scan_cap
-            else resolve_capture_budget(config)[0]
+            resolve_catchup_scan_cap(config)[0] if scan_cap else resolve_capture_budget(config)[0]
         )
         _pending_capture_budget_ms = total_ms
         sweep_ms = retro.get(
@@ -333,9 +298,7 @@ def resolve_host_read_budget(
         _pending_capture_budget_ms = (
             None
             if isinstance(retro, dict) and "host_usage_interactive_budget_ms" in retro
-            else (
-                resolve_attended_capture_cap(config)[0] if scan_cap else DEFAULT_CAPTURE_BUDGET_MS
-            )
+            else (resolve_catchup_scan_cap(config)[0] if scan_cap else DEFAULT_CAPTURE_BUDGET_MS)
         )
     setting_name = (
         "host_usage_interactive_budget_ms" if interactive else "host_usage_autopush_budget_ms"
@@ -346,7 +309,7 @@ def resolve_host_read_budget(
         # Neither key set: the default sweep may not exceed the host phase of
         # the default total limit, whatever either default is.
         default_total_ms = (
-            resolve_attended_capture_cap(config)[0] if scan_cap else DEFAULT_CAPTURE_BUDGET_MS
+            resolve_catchup_scan_cap(config)[0] if scan_cap else DEFAULT_CAPTURE_BUDGET_MS
         )
         return (
             max(
@@ -369,9 +332,7 @@ def resolve_host_read_budget(
 
 
 _WARM_RETRY_RESERVE_MS = 300
-"""Internal reserve held per later sequential attended warm retry inside
-``_capture_host_snapshot``, so one slow cold warm retry cannot starve a sibling
-retry under the shared attended host phase."""
+"""Reserve for later sequential warm retries during init or catch-up."""
 
 _ROOT_DISCOVERY_DEGRADATION = (
     "git repository discovery hit its time budget: this push captured an incomplete "
@@ -642,7 +603,7 @@ def _decide_token_walk_policy(
         token_usage._diagnostic("mm: notice: token cache not warm; run 'mm push' to populate\n")
         return False
     if not quiet:
-        token_usage._diagnostic("mm: warming token cache (one-time, ~3s)...\n")
+        token_usage._diagnostic("mm: warming token cache (one-time)...\n")
     try:
         warm_kwargs = (
             _accepted_kwargs(token_usage.warm_token_cache_inline, deadline_s=warm_deadline_s)
@@ -1070,7 +1031,7 @@ def _merge_warm_retry_capture(
 
 def _warm_host_cache_with_notice(reader: str = "codex") -> None:
     """Attended notice only; the capture core contains and publishes the read."""
-    token_usage._diagnostic(f"mm: reading {reader} usage (bounded by the capture budget)...\n")
+    token_usage._diagnostic(f"mm: reading {reader} usage...\n")
 
 
 @dataclass(frozen=True)
@@ -1480,7 +1441,7 @@ def _host_skip_phrase(
         )
     if reason == "deadline":
         left = _evidence_left(evidence)
-        if type(left) is int and left > 0:
+        if not attended and type(left) is int and left > 0:
             return (
                 f"{reader} usage catching up ({left} left) — "
                 "content sync and git/session capture unaffected. "
@@ -1488,7 +1449,7 @@ def _host_skip_phrase(
             )
         if attended:
             return (
-                f"{phrase}. Attended warming also exhausted its allowance. "
+                f"{phrase}. The warm retry did not finish. "
                 "Check mm diag for cached progress and the last complete read; the next "
                 f"attended mm push retries automatically. See {HOST_USAGE_CAPTURE_URL}."
             )
@@ -1509,10 +1470,7 @@ def _host_skip_phrase(
                 f"({host_read_age(evidence.last_complete_at)}); "
                 f"{progress}. "
                 "Run `mm push` to refresh usage and warm cold readers. "
-                "If the last complete read is over what an attended push allows, raise "
-                "`[retro] attended_capture_cap_ms`; keep it at least `capture_budget_ms`. "
-                "Host capture and warm retries get three fifths of that cap; "
-                f"see {HOST_USAGE_CAPTURE_URL}."
+                f"An attended push reads to completion. For details see {HOST_USAGE_CAPTURE_URL}."
             )
         compare = (
             "; compare the last complete read with the budget"
@@ -1553,7 +1511,7 @@ def _capture_host_snapshot(
     warm_deadline_evidence: Mapping[str, HostReadEvidence] | None = None,
     device_name: str | None = None,
 ) -> tuple[HostUsageCapture, list[dict]]:
-    """One bounded sweep, one warm/retry, at most one row. No writes.
+    """One sweep, one warm/retry, at most one row. No writes.
 
     tail ─────┐
     backfill ─┼─> shared event capture ─> this helper
@@ -1561,21 +1519,19 @@ def _capture_host_snapshot(
 
     Wrappers own notices and persistence; autopush supplies no warm callback.
 
-    Tracks 85A/124A: the total stashed by ``resolve_host_read_budget`` is the
-    attended scan cap, or the capture budget for init. Sweep + inline warm
-    share one phase deadline of at most three fifths of that total;
-    legacy-key-only configs instead keep a fresh allowance per warm retry.
-    Sequential warm retries hold a reserve for each later retry. Elapsed
-    attended time is recorded for the events tail.
+    Only init and catch-up divide the total between host and activity.
     """
-    global _attended_host_elapsed_s, _pending_capture_budget_ms
+    global _pending_capture_budget_ms
     started = time.monotonic()
-    _attended_host_elapsed_s = None
     capture_ms = _pending_capture_budget_ms
     _pending_capture_budget_ms = None
-    phase_deadline = (
-        started + _host_phase_ms(capture_ms) / 1000.0 if capture_ms is not None else None
-    )
+    uncapped = capture_ms == UNCAPPED_SCAN_MS
+    phase_deadline = None
+    if uncapped:
+        phase_deadline = started + UNCAPPED_SCAN_MS / 1000.0
+        preserve_budget_for = frozenset(name for name, _ in host_readers)
+    elif capture_ms is not None:
+        phase_deadline = started + _host_phase_ms(capture_ms) / 1000.0
     sweep_extra: dict[str, object] = {}
     if phase_deadline is not None:
         sweep_extra["phase_deadline"] = phase_deadline
@@ -1608,7 +1564,7 @@ def _capture_host_snapshot(
         ]
         retry_reserve_s = (
             min(_WARM_RETRY_RESERVE_MS, host_budget_ms // (2 * len(host_readers))) / 1000.0
-            if len(retry_names) >= 2 and len(host_readers) >= 2
+            if not uncapped and len(retry_names) >= 2 and len(host_readers) >= 2
             else 0.0
         )
         for position, name in enumerate(retry_names):
@@ -1650,6 +1606,8 @@ def _capture_host_snapshot(
             )
             if before_read is not None:
                 retry_extra["before_read"] = before_read
+            if uncapped:
+                retry_extra["preserve_budget_for"] = preserve_budget_for
             retry_kwargs = _accepted_kwargs(_capture_host_usage, **retry_extra)
             retry_capture = _capture_host_usage(
                 ((name, warm_read),),
@@ -1722,8 +1680,6 @@ def _capture_host_snapshot(
             )
         )
 
-    if warm_host_cache is not None:
-        _attended_host_elapsed_s = time.monotonic() - started
     return host_capture, host_rows
 
 
@@ -1753,11 +1709,11 @@ def _capture_event_snapshots(
     """Capture device-stamped snapshots; persist discovery only when requested.
 
     Callers retain token-cache policy in ``prepare_token_cache``; it runs after
-    the bounded git walk and returns whether token data is available and, when
+    the git walk and returns whether token data is available and, when
     it is, whether contention should warn or block. The cache context stays
     open for every Claude root, preserving the token cache's read/modify/write
     lock contract without holding it across git subprocess work. The session
-    deadline begins after caller-owned preparation.
+    deadline starts after preparation unless the caller supplies one.
 
     Host capture runs last, on its own ``host_budget_ms`` deadline started
     after the session walk (``walk_done`` is taken before the token-cache
@@ -1818,10 +1774,8 @@ def _capture_event_snapshots(
     except BaseException:
         _pending_capture_budget_ms = None
         raise
-    # Track 85A: an attended tail passes ONE absolute deadline shared by
-    # git walk, token warm (in prepare) and this session walk, so the tail
-    # share is spent once, not once per phase. Legacy callers keep the
-    # fresh post-preparation deadline.
+    # Catch-up shares a deadline across phases. Attended push supplies the
+    # sentinel, while init and autopush start the session budget here.
     session_started = time.monotonic()
     deadline = (
         session_deadline if session_deadline is not None else session_started + budget_ms / 1000.0
@@ -1890,7 +1844,7 @@ def _capture_event_snapshots(
             "session_scan",
             "Session scan",
             max(0, round((walk_done - session_started) * 1000)),
-            budget_ms=session_budget_ms,
+            budget_ms=None if budget_ms == UNCAPPED_SCAN_MS else session_budget_ms,
             status="deadline" if walk_done > deadline else "ok",
         )
     if persist:
@@ -2015,7 +1969,7 @@ def _capture_git_rows(
         "git_discovery",
         "Git discovery",
         max(0, round((time.monotonic() - discovery_started) * 1000)),
-        budget_ms=discovery_budget_ms,
+        budget_ms=None if root_discovery_budget_ms == UNCAPPED_SCAN_MS else discovery_budget_ms,
         status=(
             "deadline" if root_discovery.exceeded else "error" if root_discovery.errors else "ok"
         ),
@@ -2062,8 +2016,9 @@ def _capture_git_rows(
                 events.resolve_walk_author_emails(config, roots)
             )
         walk_kwargs.update(_accepted_kwargs(events.walk_git_projects, author_emails=author_emails))
-    if deadline_monotonic is not None:
-        # The git walk gets what discovery actually left of the tail
+    uncapped_walk = walk_budget_ms == UNCAPPED_SCAN_MS
+    if deadline_monotonic is not None and not uncapped_walk:
+        # The bounded background walk gets what discovery left of the tail
         # deadline; at <=0 walk_git_projects records budget_abort skips
         # without spawning worker threads.
         walk_budget_ms = min(
@@ -2084,7 +2039,7 @@ def _capture_git_rows(
         "git_walk",
         "Git walk",
         max(0, round((time.monotonic() - walk_started) * 1000)),
-        budget_ms=walk_budget_ms,
+        budget_ms=None if uncapped_walk else walk_budget_ms,
         status="deadline" if aborts > 0 else "error" if errs > 0 else "ok",
     )
     capture = events.make_git_capture(
@@ -2104,22 +2059,9 @@ def _capture_git_rows(
     return git_rows, root_discovery, aborts, errs
 
 
-def _git_walk_degradation(
-    aborts: int,
-    errors: int,
-    *,
-    attended: bool = False,
-    pending_left: int | None = None,
-) -> str | None:
+def _git_walk_degradation(aborts: int, errors: int) -> str | None:
     n = aborts + errors
-    if n <= 0:
-        return None
-    if attended and aborts > 0 and errors == 0 and type(pending_left) is int and pending_left > 0:
-        return (
-            f"git capture catching up ({pending_left} left) — "
-            "the next attended mm push continues it"
-        )
-    return _GIT_WALK_DEGRADATION.format(n=n)
+    return _GIT_WALK_DEGRADATION.format(n=n) if n > 0 else None
 
 
 def _run_events_tail(
@@ -2143,10 +2085,8 @@ def _run_events_tail(
     the load-bearing invariants: head-position single-call-site (Codex C4
     — branch-fragility-free, one-push-lag-free), dry_run no-op (preview
     contract), mm-events-resolved gate (covers fresh / migrated / un-
-    migrated configs uniformly, Codex C1), the independent 50ms autopush /
-    100ms interactive root-discovery budget, and (Track 85A) the one
-    ``[retro] capture_budget_ms`` partition for attended pushes with autopush
-    keeping its fixed 250ms walk/share budgets. The "budget exceeded"
+    migrated configs uniformly, Codex C1), the fixed autopush discovery and walk budgets,
+    and one-run attended capture. The "budget exceeded"
     notice reports on the session-metadata walk (the git walk self-bounds via
     its own total_budget_ms); the snapshot is taken before the self-bounded
     identity gather AND before host capture, so neither a cold 7d-TTL identity
@@ -2160,73 +2100,32 @@ def _run_events_tail(
     content-carrying refresh records one push and can advance the Git cursor.
     Unattended no-op pushes still do zero host work.
     """
-    global _attended_host_elapsed_s
     degradations: list[str] = Degradations()
     if dry_run or not capture_activity:
-        _attended_host_elapsed_s = None
         return degradations
     mm_events_src = next((s for s in sources if s.get("name") == "mm-events"), None)
     if mm_events_src is None:
-        _attended_host_elapsed_s = None
         return degradations
     try:
         events_dir = Path(mm_events_src["path"]).expanduser() / "events"
         events.reconcile_uncommitted_push_cursors(events_dir, device_id)
         cursor = events.resolve_push_cursor(events_dir, device_id)
         since = events.effective_capture_since([], cursor.since)
-        # Session-walk budget stays the quiet/interactive pair. Git-walk
-        # budget escalates independently when the cursor is old — mixing
-        # the two would make a first-run 30-day cursor silently raise the
-        # session-walk notice threshold (and break the AUTOPUSH=0 pin).
-        # Attended (Track 85A): one capture budget partitions across the
-        # pre-scan host phase and this tail. The tail keeps at least two fifths,
-        # plus whatever the host phase left unused; autopush keeps its
-        # fixed 250 ms walk / 50 ms discovery shares.
-        tail_deadline: float | None = None
-        extension_ms = 0
+        # Escalation for an old autopush cursor affects only Git.
         if quiet:
             budget_ms = events.WALK_TIME_BUDGET_AUTOPUSH_MS
             git_budget_ms = events.git_walk_budget_ms(quiet=True, since=since)
-            _attended_host_elapsed_s = None
+            tail_deadline = None
         else:
-            retro = config.get("retro")
-            legacy_only = (
-                isinstance(retro, dict)
-                and "host_usage_interactive_budget_ms" in retro
-                and "capture_budget_ms" not in retro
-                and "attended_capture_cap_ms" not in retro
-            )
-            if legacy_only:
-                # Only the legacy key configured: legacy tail budgets and
-                # legacy warm allowance apply unchanged (Track 85A d6).
-                budget_ms = events.WALK_TIME_BUDGET_INTERACTIVE_MS
-                git_budget_ms = events.git_walk_budget_ms(quiet=False, since=since)
-                _attended_host_elapsed_s = None
-            else:
-                capture_ms, _capture_source = resolve_capture_budget(config)
-                total_ms, _cap_source = resolve_attended_capture_cap(config)
-                extension_ms = max(0, total_ms - capture_ms)
-                elapsed_ms = int((_attended_host_elapsed_s or 0.0) * 1000)
-                _attended_host_elapsed_s = None
-                if suppress_host_capture:
-                    budget_ms = max(total_ms - _host_phase_ms(total_ms), total_ms - elapsed_ms)
-                else:
-                    budget_ms = max(1, total_ms - _host_phase_ms(total_ms))
-                git_budget_ms = min(
-                    events.git_walk_budget_ms(quiet=False, since=since) + extension_ms,
-                    budget_ms,
-                )
-                # One absolute deadline for git + warm + session walk.
-                tail_deadline = time.monotonic() + budget_ms / 1000.0
+            budget_ms = git_budget_ms = UNCAPPED_SCAN_MS
+            tail_deadline = time.monotonic() + UNCAPPED_SCAN_MS / 1000.0
 
         claude_paths = _enabled_claude_paths(sources)
 
         def prepare_tail_token_cache() -> CacheLockMode:
             # Token cache wiring (v0.11.14+). This remains wrapper policy:
             # cold-cache warming and its notices must happen after the git
-            # walk, just as they did before extraction. Partitioned attended
-            # warming gets only the time left before the tail deadline
-            # (Track 85A d4/d9); legacy/autopush keep their former behavior.
+            # walk. Attended warming bypasses the short default allowance.
             warm_kwargs = (
                 _accepted_kwargs(
                     _decide_token_walk_policy,
@@ -2254,21 +2153,17 @@ def _run_events_tail(
             persist=True,
             use_repo_cursors=True,
             root_discovery_budget_ms=(
-                events.ROOT_DISCOVERY_BUDGET_AUTOPUSH_MS
-                if quiet
-                else events.ROOT_DISCOVERY_BUDGET_ATTENDED_MS + extension_ms
-                if tail_deadline is not None
-                else events.ROOT_DISCOVERY_BUDGET_INTERACTIVE_MS
+                events.ROOT_DISCOVERY_BUDGET_AUTOPUSH_MS if quiet else UNCAPPED_SCAN_MS
             ),
             host_budget_ms=(
                 0
                 if suppress_host_capture
-                else resolve_host_read_budget(config, interactive=not quiet)[0]
+                else resolve_host_read_budget(config, interactive=False)[0]
+                if quiet
+                else attended_push_host_budget()
             ),
             session_deadline=tail_deadline,
-            per_repo_cap_ms=(
-                events.PER_REPO_TIMEOUT_CAP_MS + extension_ms if tail_deadline is not None else None
-            ),
+            per_repo_cap_ms=None if quiet else events.RECAPTURE_PER_REPO_TIMEOUT_MS,
             # Only the attended path may spend seconds warming each cold reader. On autopush a
             # cold corpus instead converges across pushes, because an aborted
             # scan now keeps its per-file progress.
@@ -2430,22 +2325,7 @@ def _run_events_tail(
         elif not capture.root_discovery.roots and capture.root_discovery.probers_ran:
             degradations.append(_ROOT_DISCOVERY_EMPTY_DEGRADATION)
             token_usage._diagnostic(f"mm: notice: {_ROOT_DISCOVERY_EMPTY_DEGRADATION}\n")
-        pending_left = None
-        if not quiet and capture.walk_budget_aborts > 0 and capture.walk_errors == 0:
-            pending_since = datetime.fromisoformat(mm_event["ts"]) if cursors_committed else since
-            pending_left = events.count_pending_repositories(
-                capture.root_discovery.roots, pending_since
-            )
-            if pending_left == 0 and cursors_committed:
-                pending_left = events.count_pending_repositories(
-                    capture.root_discovery.roots, since
-                )
-        walk_phrase = _git_walk_degradation(
-            capture.walk_budget_aborts,
-            capture.walk_errors,
-            attended=not quiet,
-            pending_left=pending_left,
-        )
+        walk_phrase = _git_walk_degradation(capture.walk_budget_aborts, capture.walk_errors)
         if walk_phrase is not None:
             degradations.append(walk_phrase)
             if capture.walk_budget_aborts > 0 and capture.walk_errors == 0:
@@ -2503,7 +2383,6 @@ def _run_events_tail(
             token_usage._diagnostic(f"mm: notice: {phrase}\n")
         degradations.deadline_phases = deadline_stopped_phases(capture)
     except Exception as e:
-        _attended_host_elapsed_s = None
         degradations.append(f"events tail failed ({type(e).__name__})")
         token_usage._diagnostic(f"mm: notice: events tail failed: {_exception_detail(e)}\n")
     return degradations
@@ -2727,8 +2606,7 @@ def _prepare_recapture(
 ) -> RecaptureCapture | None:
     """Git-only capture on recapture's own budgets (``events.RECAPTURE_*``).
 
-    Repository discovery runs on ``RECAPTURE_DISCOVERY_BUDGET_MS`` too, so one
-    run finishes a discovery that attended pushes only spread over several.
+    Repository discovery uses ``RECAPTURE_DISCOVERY_BUDGET_MS``.
     ``None`` if mm-events is unresolved."""
     mm_events_src = next((s for s in sources if s.get("name") == "mm-events"), None)
     if mm_events_src is None:

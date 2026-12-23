@@ -248,9 +248,7 @@ class TestEventsTailBudgetScope:
         assert "events tail failed" not in err
         assert "events tail budget exceeded" not in err
 
-    def test_slow_walk_still_trips_notice(self, tmp_path, monkeypatch, capsys):
-        """The notice MUST still fire when the session walk genuinely overruns
-        — proves we narrowed the check's scope, not deleted it."""
+    def test_attended_session_walk_ignores_interactive_budget(self, tmp_path, monkeypatch, capsys):
         events_root = tmp_path / "events_root"
         claude_dir = tmp_path / ".claude"
         claude_dir.mkdir(parents=True)
@@ -259,10 +257,6 @@ class TestEventsTailBudgetScope:
 
         _stub_fast_walks(monkeypatch)
         monkeypatch.setattr(_mm_events, "WALK_TIME_BUDGET_INTERACTIVE_MS", 10)
-        # Track 85A + 124A: the attended session budget comes from the capture
-        # partition (two fifths of 20 ms here), not the legacy interactive walk ms.
-        monkeypatch.setattr(events_tail, "DEFAULT_CAPTURE_BUDGET_MS", 20)
-        monkeypatch.setattr(events_tail, "DEFAULT_ATTENDED_CAPTURE_CAP_MS", 20)
         # else-branch (no flock); identity gather instant so only the walk is slow.
         monkeypatch.setattr(events_tail, "_decide_token_walk_policy", lambda paths, *, quiet: False)
         monkeypatch.setattr(
@@ -280,7 +274,7 @@ class TestEventsTailBudgetScope:
 
         events_tail._run_events_tail(config, sources, "dev-a", dry_run=False, quiet=False)
 
-        assert "events tail budget exceeded" in capsys.readouterr().err
+        assert "events tail budget exceeded" not in capsys.readouterr().err
 
 
 class TestEventsBackfillBudgetScope:
@@ -511,6 +505,8 @@ def test_all_host_budget_sites_use_resolver(site, interactive, configured, tmp_p
         outcome = cli._capture_attended_usage(config, sources, sources, verbose=False)
         assert outcome.appended is None
         assert outcome.kind == "no-row"
+    if interactive and site in {"requested", "tail"}:
+        expected = events_tail.UNCAPPED_SCAN_MS
     assert seen == [expected]
 
 
@@ -859,319 +855,25 @@ def test_latest_event_rows_ignores_future_clock_skew_for_mm_push_and_git_snapsho
 
 
 class TestAttendedCaptureCap124A:
-    def test_attended_push_finishes_over_capture_budget_under_cap_and_aborts_when_equal(
-        self, tmp_path, monkeypatch, capsys
-    ):
-        """AC2: A fixture needing > capture_budget_ms and <= attended_capture_cap_ms
-        finishes host warm retry, git walk, and session walk in one attended push;
-        setting attended_capture_cap_ms == capture_budget_ms reproduces the aborts
-        and deadline stop."""
-        from concurrent.futures import Future
-        from types import SimpleNamespace
+    @pytest.mark.parametrize("old_cap", [250, 300, 2500, 30000])
+    def test_attended_push_ignores_old_cap(self, tmp_path, monkeypatch, old_cap):
+        sources = _make_sources(tmp_path / "events", claude_dir=None)
+        cfg = {"retro": {"capture_budget_ms": 250, "attended_capture_cap_ms": old_cap}}
+        seen = {}
+        capture = events_tail._capture_event_snapshots
 
-        import mind_meld.host_registry as _mm_host_registry
-        import mind_meld.host_usage as _mm_host_usage
+        def record(*args, **kwargs):
+            seen.update(kwargs)
+            return capture(*args, **kwargs)
 
-        class _Clock:
-            def __init__(self, start: float = 1000.0):
-                self._now = start
-
-            def now(self) -> float:
-                return self._now
-
-            def advance(self, seconds: float) -> None:
-                self._now += seconds
-
-        clock = _Clock(start=1000.0)
-        clock_time = SimpleNamespace(monotonic=clock.now)
-        monkeypatch.setattr(events_tail, "time", clock_time)
-        monkeypatch.setattr(_mm_events, "time", clock_time)
-
-        orig_capture_host_usage = events_tail._capture_host_usage
-
-        def controlled_capture_host_usage(readers, *, deadline, now=None, concurrent=None, **kw):
-            return orig_capture_host_usage(
-                readers,
-                deadline=deadline,
-                now=clock.now if now is None else now,
-                concurrent=concurrent,
-                **kw,
-            )
-
-        monkeypatch.setattr(events_tail, "_capture_host_usage", controlled_capture_host_usage)
-
-        REPO_WALK_COST_S = 0.35
-        pending_tasks: dict[Future, tuple] = {}
-
-        class ControlledExecutor:
-            def __init__(self, **_kwargs):
-                pass
-
-            def submit(self, fn, *args):
-                future: Future = Future()
-                pending_tasks[future] = (fn, args)
-                return future
-
-            def shutdown(self, **_kwargs):
-                for future in list(pending_tasks):
-                    future.cancel()
-                pending_tasks.clear()
-
-        def controlled_as_completed(futures_map, *, timeout=None):
-            ordered = list(futures_map)
-            if timeout is not None and timeout < REPO_WALK_COST_S:
-                clock.advance(max(0.0, timeout))
-                raise _mm_events.FuturesTimeoutError()
-            clock.advance(REPO_WALK_COST_S)
-            for future in ordered:
-                task = pending_tasks.pop(future, None)
-                if task is not None:
-                    fn, args = task
-                    try:
-                        future.set_result(fn(*args))
-                    except Exception as exc:
-                        future.set_exception(exc)
-                yield future
-
-        monkeypatch.setattr(_mm_events, "ThreadPoolExecutor", ControlledExecutor)
-        monkeypatch.setattr(_mm_events, "as_completed", controlled_as_completed)
-
-        eq_events_root = tmp_path / "eq_events_root"
-        cap_events_root = tmp_path / "cap_events_root"
-        claude_dir = tmp_path / ".claude"
-        claude_dir.mkdir(parents=True)
-        eq_sources = _make_sources(eq_events_root, claude_dir)
-        cap_sources = _make_sources(cap_events_root, claude_dir)
-        repo_a = _cursor_repo(tmp_path, "repo-a")
-        repo_b = _cursor_repo(tmp_path, "repo-b")
-
-        monkeypatch.setattr(
-            _mm_events,
-            "discover_git_roots",
-            lambda *_a, **_kw: _mm_events.GitRootDiscovery([repo_a, repo_b], []),
-        )
-        monkeypatch.setattr(
-            _mm_events,
-            "resolve_walk_author_emails",
-            lambda *_a, **_kw: {"user@example.com"},
-        )
-
-        @contextmanager
-        def fake_token_lock(_mode):
-            yield {}
-
-        monkeypatch.setattr(events_tail, "_decide_token_walk_policy", lambda paths, **_kw: True)
-        monkeypatch.setattr(_mm_token_usage, "lock_and_get_files", fake_token_lock)
-        monkeypatch.setattr(
-            _mm_identity,
-            "gather_local_identities",
-            lambda *, allow_refresh=True, root_discovery=None, **kw: ["user@example.com"],
-        )
-
-        # Each repo walk takes 350 ms on the controlled clock (> 250 ms equality
-        # tail budget, <= 2500 ms cap).
-        def slow_repo_walk(root, since_iso, timeout_ms, author_emails=None):
-            if timeout_ms < 350:
-                return None, _mm_events.WALK_SKIP_TIMEOUT
-            return (
-                {
-                    "project": root.name,
-                    "local_path": str(root),
-                    "remote_url": None,
-                    "commits": [{"sha": "abc1234", "ts": since_iso, "subject": "work"}],
-                    "branches": ["main"],
-                },
-                None,
-            )
-
-        monkeypatch.setattr(_mm_events, "_walk_one_repo", slow_repo_walk)
-
-        # Session walk takes 120 ms on the controlled clock (combined tail > 250 ms
-        # capture_budget_ms, <= 2500 ms cap).
-        def slow_session_walk(c_dir, **kwargs):
-            clock.advance(0.12)
-            yield {"projects": [{"project": "p", "sessions": 1}]}
-
-        monkeypatch.setattr(_mm_events, "walk_session_metadata", slow_session_walk)
-
-        # Cold Codex reader: initial sweep hits deadline; warm retry needs >= 0.3 s budget_s.
-        warm_calls: list[tuple[str, float]] = []
-
-        def cold_codex(*, deadline):
-            clock.advance(0.05)
-            return _mm_host_usage.HostUsageResult({}, complete=False, reason="deadline")
-
-        def warm_codex(*, reader="codex", budget_s=0.0):
-            warm_calls.append((reader, budget_s))
-            if budget_s < 0.3:
-                clock.advance(0.05)
-                return _mm_host_usage.HostUsageResult({}, complete=False, reason="deadline")
-            clock.advance(0.30)
-            return _mm_host_usage.HostUsageResult(
-                {"codex": {"2026-11-10": _mm_host_usage.zero_model_bucket()}},
-                complete=True,
-            )
-
-        monkeypatch.setattr(_mm_host_registry, "warm_host_cache_inline", warm_codex)
-        readers = (("codex", cold_codex),)
-
-        # 1. Equality config (cap == capture == 250 ms): host warm stops on deadline,
-        # git walk aborts on budget, and session walk trips budget notice.
-        eq_cfg = {
-            "sync": {"sources": eq_sources},
-            "retro": {"capture_budget_ms": 250, "attended_capture_cap_ms": 250},
-        }
-        eq_host_ms, _ = events_tail.resolve_host_read_budget(eq_cfg, interactive=True)
-        eq_host_cap, _ = events_tail._capture_host_snapshot(
-            "dev-a", readers, host_budget_ms=eq_host_ms, warm_host_cache=lambda _n: None
-        )
-        assert len(warm_calls) == 1
-        assert warm_calls[0][0] == "codex" and warm_calls[0][1] < 0.3
-        assert eq_host_cap.dropped == (("codex", "deadline"),)
-        assert eq_host_cap.hosts is None
-
-        eq_deg = events_tail._run_events_tail(
-            eq_cfg,
-            eq_sources,
-            "dev-a",
-            dry_run=False,
-            quiet=False,
-            suppress_host_capture=True,
-        )
-        eq_err = capsys.readouterr().err
-        assert any("git capture catching up (2 left)" in d for d in eq_deg), eq_deg
-        assert "events tail budget exceeded" in eq_err
-        eq_scan = _mm_events.latest_event_rows(eq_events_root / "events", "dev-a", {"git-snapshot"})
-        eq_git_row = eq_scan.rows["git-snapshot"]
-        assert eq_git_row["git_capture"]["walk_budget_aborts"] == 2
-        assert len(eq_git_row["skipped"]) == 2
-        assert all(
-            entry["reason"] == _mm_events.WALK_SKIP_BUDGET_ABORT for entry in eq_git_row["skipped"]
-        )
-
-        # 2. Cap > capture (capture_budget_ms=250, attended_capture_cap_ms=2500):
-        # warm retry completes Codex, git walk finishes both repos without abort,
-        # session walk does not trip notice, and both repo cursors advance.
-        _write_git_cursor_cache({})
-        cap_cfg = {
-            "sync": {"sources": cap_sources},
-            "retro": {"capture_budget_ms": 250, "attended_capture_cap_ms": 2500},
-        }
-        cap_host_ms, _ = events_tail.resolve_host_read_budget(cap_cfg, interactive=True)
-        cap_host_cap, cap_host_rows = events_tail._capture_host_snapshot(
-            "dev-a", readers, host_budget_ms=cap_host_ms, warm_host_cache=lambda _n: None
-        )
-        assert len(warm_calls) == 2
-        assert warm_calls[1][0] == "codex" and warm_calls[1][1] >= 0.3
-        assert cap_host_cap.dropped == ()
-        assert cap_host_cap.hosts is not None and "codex" in cap_host_cap.hosts
-        assert len(cap_host_rows) == 1
-
-        cap_deg = events_tail._run_events_tail(
-            cap_cfg,
-            cap_sources,
-            "dev-a",
-            dry_run=False,
-            quiet=False,
-            suppress_host_capture=True,
-        )
-        cap_err = capsys.readouterr().err
-        assert cap_deg == []
-        assert "events tail budget exceeded" not in cap_err
-        cache = _mm_events.read_git_capture_cache()
-        assert cache["incomplete_streak"] == 0
-        assert set(cache["repo_cursors"]) == {
-            str(repo_a.resolve()),
-            str(repo_b.resolve()),
-        }
-        push_row = _mm_events.latest_mm_push_row(cap_events_root / "events", "dev-a")
-        assert push_row is not None
-        assert set(cache["repo_cursors"].values()) == {push_row["ts"]}
-        cap_scan = _mm_events.latest_event_rows(
-            cap_events_root / "events", "dev-a", {"git-snapshot", "sessions-snapshot"}
-        )
-        cap_git_row = cap_scan.rows["git-snapshot"]
-        assert cap_git_row["skipped"] == []
-        assert cap_git_row["git_capture"]["walk_budget_aborts"] == 0
-        assert {p["project"] for p in cap_git_row["projects"]} == {"repo-a", "repo-b"}
-        cap_sess_row = cap_scan.rows["sessions-snapshot"]
-        assert cap_sess_row["projects"] == [{"project": "p", "sessions": 1}]
-
-    def test_fixture_exceeding_attended_cap_stops_reports_and_resumes_from_cursors(
-        self, tmp_path, monkeypatch
-    ):
-        """AC3: A fixture exceeding attended_capture_cap_ms stops at the cap, reports
-        through the existing degradation path, and finishes from per-repo cursors on
-        the next attended push."""
-        events_root = tmp_path / "events_root"
-        sources = _make_sources(events_root, claude_dir=None)
-        repo_a = _cursor_repo(tmp_path, "repo-a")
-        repo_b = _cursor_repo(tmp_path, "repo-b")
-
-        monkeypatch.setattr(
-            _mm_events,
-            "discover_git_roots",
-            lambda *_a, **_kw: _mm_events.GitRootDiscovery([repo_a, repo_b], []),
-        )
-        monkeypatch.setattr(
-            _mm_events,
-            "resolve_walk_author_emails",
-            lambda *_a, **_kw: {"user@example.com"},
-        )
-        monkeypatch.setattr(
-            _mm_identity,
-            "gather_local_identities",
-            lambda *, allow_refresh=True, root_discovery=None, **kw: ["user@example.com"],
-        )
-
-        phase = {"run": 1}
-        seen_since: dict[tuple[int, str], str] = {}
-
-        def staged_walk(root, since_iso, timeout_ms, author_emails=None):
-            seen_since[(phase["run"], str(root.resolve()))] = since_iso
-            if phase["run"] == 1 and root == repo_b:
-                time.sleep(0.55)
-            else:
-                time.sleep(0.01)
-            return (
-                {
-                    "project": root.name,
-                    "local_path": str(root),
-                    "remote_url": None,
-                    "commits": [{"sha": "abc1234", "ts": since_iso, "subject": "commit"}],
-                    "branches": ["main"],
-                },
-                None,
-            )
-
-        monkeypatch.setattr(_mm_events, "_walk_one_repo", staged_walk)
-        cfg = {
-            "sync": {"sources": sources},
-            "retro": {"capture_budget_ms": 250, "attended_capture_cap_ms": 300},
-        }
-
-        # Push 1: repo_a completes, repo_b exceeds the 300 ms cap and is budget-aborted.
-        deg1 = events_tail._run_events_tail(
+        monkeypatch.setattr(events_tail, "_capture_event_snapshots", record)
+        _stub_fast_walks(monkeypatch)
+        monkeypatch.setattr(_mm_identity, "gather_local_identities", lambda **kw: [])
+        events_tail._run_events_tail(
             cfg, sources, "dev-a", dry_run=False, quiet=False, suppress_host_capture=True
         )
-        assert any("git capture catching up (1 left)" in d for d in deg1), deg1
-        cache1 = _mm_events.read_git_capture_cache()
-        repo_a_cursor_1 = cache1["repo_cursors"][str(repo_a.resolve())]
-        repo_b_cursor_1 = cache1["repo_cursors"][str(repo_b.resolve())]
-        # Completed repo_a advances to the push timestamp; aborted repo_b stays at the 30d floor.
-        assert repo_a_cursor_1 > repo_b_cursor_1
-
-        # Push 2: resumes repo_a from its advanced cursor and repo_b from its retained cursor.
-        phase["run"] = 2
-        deg2 = events_tail._run_events_tail(
-            cfg, sources, "dev-a", dry_run=False, quiet=False, suppress_host_capture=True
-        )
-        assert deg2 == []
-        cache2 = _mm_events.read_git_capture_cache()
-        assert cache2["incomplete_streak"] == 0
-        assert seen_since[(2, str(repo_a.resolve()))] == repo_a_cursor_1
-        assert seen_since[(2, str(repo_b.resolve()))] == repo_b_cursor_1
-        assert cache2["repo_cursors"][str(repo_b.resolve())] > repo_b_cursor_1
+        assert seen["git_budget_ms"] == seen["budget_ms"] == events_tail.UNCAPPED_SCAN_MS
+        assert seen["per_repo_cap_ms"] == _mm_events.RECAPTURE_PER_REPO_TIMEOUT_MS
 
     def test_autopush_init_and_dry_run_unaffected_by_attended_cap(self, tmp_path, monkeypatch):
         """AC4 & AC10: autopush, mm init backfill, and mm push --dry-run keep their

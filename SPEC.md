@@ -455,9 +455,10 @@ no-reader / unknown); unreadable config means unknown, without bootstrapping pat
 `host_read_budgets` contains `autopush_ms`, `autopush_source`, `interactive_ms`,
 `interactive_source`, `capture_ms`, `capture_source`, `warm_ms` (always
 5000, the legacy warm constant), and `mode` (`"per_provider_concurrent"`).
-`capture_ms` is the base capture budget;
-this diagnostic map does not expose the attended scan cap. Host sweep and
-inline warm share three fifths of that cap on a partitioned attended push.
+`capture_ms` is the init host budget and the floor for background catch-up.
+`interactive_ms` describes the bounded background sweep. Init also applies
+its own host share. Attended `mm push` runs capture to completion and
+reports elapsed scan times without phase budgets.
 These are local diagnostics, not an attempt
 receipt or proof that another Mac has received a row. See
 [host capture invariants](docs/invariants/events-retro.md#host-usage-snapshot-capture-load-bearing-track-19a).
@@ -932,7 +933,7 @@ class SnapshotError(MindMeldError): ...       # incomplete selected scan or unve
 class SnapshotChanged(SnapshotError): ...     # one file changed/vanished/grew while read: re-read once, then held
 ```
 
-A single file that changes, vanishes or grows while it is read (`SnapshotChanged`) is re-read once and, if it is still changing, **held**: its previously published version stays in the manifest (a never-published file is left out, with no tombstone), the rest of the push publishes, and the outcome names the held count (`PushResult.held`; autopush records a `degraded` breadcrumb). Only a push that has no accepted prior manifest to hold at (recovery from a corrupt, conflict-copy-only or vanished manifest) still refuses on it. Every other snapshot failure refuses the whole push.
+A single file that changes, vanishes or grows while it is read (`SnapshotChanged`) is re-read once. On an attended push, after the main scan or upload pass, mm checks any such file still in flux once more and publishes it if stable. A file still changing or missing is **held**. Its previously published version stays in the manifest (a never-published file is left out, with no tombstone), the rest of the push publishes, and the outcome names the held count (`PushResult.held`; autopush records a `degraded` breadcrumb). Only a push that has no accepted prior manifest to hold at (recovery from a corrupt, conflict-copy-only or vanished manifest) still refuses on it. Every other snapshot failure refuses the whole push.
 
 Snapshot refusals use a four-part message: location (source/path), problem, preservation (`Previous snapshot kept`), and the next action, plus a README `#snapshot-failures` link. Interactive `mm push` exits 1 with no traceback. `mm autopush` keeps exit 0, typed stderr, and a failed breadcrumb.
 

@@ -155,7 +155,6 @@ class PushResult:
     content_accepted: bool = False
     host_usage_published: bool = False
     usage_published: bool = False
-    catching_up_readers: tuple[str, ...] = ()
     maintenance_failures: int = 0
     total_new: int = 0
     total_modified: int = 0
@@ -736,7 +735,7 @@ def _capture_attended_usage(
         capture, rows = events_tail._capture_host_snapshot(
             config["device"]["id"],
             readers,
-            host_budget_ms=events_tail.resolve_host_read_budget(config, interactive=True)[0],
+            host_budget_ms=events_tail.attended_push_host_budget(),
             warm_host_cache=events_tail._warm_host_cache_with_notice,
             **events_tail._accepted_kwargs(
                 events_tail._capture_host_snapshot,
@@ -1298,15 +1297,10 @@ def _sync_success(verb: str, result: PushResult | pullflow.PullResult | None) ->
             else:
                 parts.append("project memory published under shared names")
         if not result.no_sources:
-            catchup_suffix = (
-                f" ({', '.join(result.catching_up_readers)} catching up)"
-                if result.catching_up_readers
-                else ""
-            )
             if result.usage_published:
-                parts[0] += f"; usage published{catchup_suffix}"
-            elif parts[0] == "no content changes" or result.catching_up_readers:
-                parts[0] += f"; no new usage{catchup_suffix}"
+                parts[0] += "; usage published"
+            elif parts[0] == "no content changes":
+                parts[0] += "; no new usage"
         if result.held:
             parts.append(core._count(len(result.held), "file held", "files held"))
         if result.left_out_clause:
@@ -1784,10 +1778,9 @@ def push(
 
     Attended pushes also refresh and publish host usage, even when user content
     is up to date. Requires mm-events and a consented host reader.
-    Capture runs before content sync. Host sweep and inline warm share at
-    most three fifths of the attended scan cap (default thirty seconds,
-    retro.attended_capture_cap_ms), and both readers can be cold.
-    Budgets are not hard timeouts.
+    Capture scans run to completion in one push with no overall time cap.
+    Large backlogs can take longer. Each git call keeps its safety timeout.
+    Files that change mid-push get one more check before publication.
     Content-changing pushes also run GC on this device's orphaned blobs;
     usage-only pushes leave obsolete blobs for the next content push or mm gc.
 
@@ -2034,24 +2027,6 @@ def _print_usage_push_mode(result: PushResult) -> None:
         )
 
 
-_READER_OUTCOME_LABELS: dict[str, str] = {
-    "codex": "Codex",
-    "grok": "Grok",
-    "muse": "Muse",
-    "agy": "Antigravity",
-}
-
-
-def _catching_up_readers(captured: attemptlog.CaptureOutcome | None) -> tuple[str, ...]:
-    if captured is None:
-        return ()
-    return tuple(
-        _READER_OUTCOME_LABELS[r]
-        for r in events.HOST_USAGE_TOKEN_SOURCES
-        if captured.readers.get(r) == "dropped:deadline"
-    )
-
-
 def _push_result_or_none(
     events_degradations: list[str],
     dry_run: bool,
@@ -2061,7 +2036,6 @@ def _push_result_or_none(
     left_out_clause: str = "",
     left_out_files: int = 0,
     anchor_warnings: list[str] | None = None,
-    catching_up_readers: tuple[str, ...] = (),
 ) -> PushResult | None:
     """Preserve forensic degradations and held files on no-op exits without inventing a capture."""
     if (
@@ -2070,7 +2044,6 @@ def _push_result_or_none(
         or switch_held
         or left_out_clause
         or anchor_warnings
-        or catching_up_readers
     ) and not dry_run:
         return PushResult(
             events_degradations=events_degradations,
@@ -2080,7 +2053,6 @@ def _push_result_or_none(
             left_out_files=left_out_files,
             anchor_warnings=list(anchor_warnings or []),
             capture_deadline_phases=tuple(getattr(events_degradations, "deadline_phases", ())),
-            catching_up_readers=catching_up_readers,
         )
     return None
 
@@ -2113,6 +2085,7 @@ _HELD_REASON_WORDS = {
 }
 _HELD_PATHS_SHOWN = 3
 _HELD_BREADCRUMB_BUDGET = 300
+_HELD_RECHECK_SETTLE_S = 0.5
 
 
 def _held_list(held_files: Mapping[str, Mapping[str, str]]) -> list[tuple[str, str, str]]:
@@ -2495,7 +2468,6 @@ def _push_core(
                 outcome=captured,
             )
     host_row_appended = captured is not None and captured.appended is not None
-    catching_up = _catching_up_readers(captured)
     retro_catchup_pending = attended and not dry_run and _retro_catchup_pending(sources, device_id)
     skipped: list[tuple[str, str]] = []
     skipped_repos: set[str] = set()
@@ -2524,6 +2496,13 @@ def _push_core(
         if verbose and not quiet:
             console.print(f"  [dim]skipped: {safe_str(path)} ({safe_str(reason)})[/dim]")
 
+    def recheck_scan(snapshot: dict, configs: list[dict], reasons: dict | None) -> None:
+        if attended and not dry_run and reasons and any(reasons.values()):
+            time.sleep(_HELD_RECHECK_SETTLE_S)
+            manifest.recheck_held_files(
+                snapshot, configs, reasons, max_file_size=max_file_size, on_skip=on_skip
+            )
+
     # Scan before the activity tail. A captured host row can itself require
     # an upload, but only user-content changes then warrant activity capture.
     # With no host row, the existing substantive-change gate stays in force.
@@ -2544,6 +2523,7 @@ def _push_core(
             held_candidates=held_candidates,
             on_progress=scan_progress,
         )
+        recheck_scan(local_manifest, sources, held)
     if scan_progress is not None:
         scan_progress("", "")
 
@@ -2795,7 +2775,6 @@ def _push_core(
                 anchor_warnings=anchor_warnings,
                 phase_timings=timer.phases(),
                 capture_deadline_phases=tuple(getattr(events_degradations, "deadline_phases", ())),
-                catching_up_readers=catching_up,
             )
             if result_observer is not None:
                 result_observer(result)
@@ -2834,7 +2813,6 @@ def _push_core(
             left_out_clause=left_out_note,
             left_out_files=guard.left_out_files,
             anchor_warnings=anchor_warnings,
-            catching_up_readers=catching_up,
         )
 
     # OK, this push will upload bytes. Run the events tail now to capture
@@ -2874,6 +2852,7 @@ def _push_core(
                 held=rescan_held,
                 held_candidates=rescan_candidates,
             )
+            recheck_scan(events_manifest, mm_internal_cfgs, rescan_held)
             # The rescan replaces these sources' files; carry their frozen entries.
             # A path the rescan sees again (its .git vanished) uploads normally.
             for name, data in events_manifest["sources"].items():
@@ -2952,10 +2931,55 @@ def _push_core(
         if total_to_upload > 0:
             core._sync_progress_start_batch("Uploading files", total_to_upload, "files")
 
+    def upload(name: str, files: dict[str, dict]) -> UploadOutcome:
+        return _upload_changed_blobs(
+            backend,
+            Path(local_manifest["sources"][name]["base_path"]),
+            files,
+            device_id,
+            passphrase,
+            memory_kb,
+            verbose=verbose and not quiet,
+            src_name=name,
+            source_type=source_by_name[name].get("type", "claude"),
+            max_file_size=max_file_size,
+            allow_hold=hold_eligible,
+        )
+
+    def check_upload_root(name: str, uploaded: UploadOutcome) -> None:
+        if name in remote_sources and "vanished" in uploaded.held.values():
+            # Refuse a vanished published root even before retrying individual files.
+            core._require_published_source_root(
+                name, Path(source_by_name[name]["path"]).expanduser()
+            )
+
+    def apply_upload(name: str, diff: DiffResult, uploaded: UploadOutcome) -> None:
+        """Apply final revisions and count only what this source published."""
+        nonlocal total_bytes, total_new, total_modified, total_deleted, content_files
+        check_upload_root(name, uploaded)
+        total_bytes += uploaded.bytes_transferred
+        local_files = local_manifest["sources"][name]["files"]
+        local_files.update(uploaded.patches)
+        for rel, reason in uploaded.held.items():
+            prior = remote_sources.get(name, {}).get("files", {}).get(rel)
+            tombstoned = is_tombstoned(name, rel, (real_remote or {}).get("tombstones", {}))
+            if prior is not None and not tombstoned:
+                local_files[rel] = dict(prior)
+            else:
+                local_files.pop(rel, None)
+            if not tombstoned:
+                held_files.setdefault(name, {})[rel] = reason
+        total_new += len(diff.new) - sum(rel in diff.new for rel in uploaded.held)
+        total_modified += len(diff.modified) - sum(rel in diff.modified for rel in uploaded.held)
+        total_deleted += len(diff.deleted)
+        if name not in MM_INTERNAL_SOURCE_NAMES:
+            content_files -= len(uploaded.held)
+
+    recheck_uploads: list[tuple[str, DiffResult, UploadOutcome]] = []
     with ExitStack() as upload_stack:
         if not dry_run:
             upload_stack.enter_context(timer.measure("upload", "Upload"))
-        for src_name, src_data, _remote_src, diff in source_diffs_to_upload:
+        for src_name, _src_data, _remote_src, diff in source_diffs_to_upload:
             if dry_run:
                 if show:
                     console.print(f"\n[bold]Source '{src_name}':[/bold]")
@@ -2969,54 +2993,41 @@ def _push_core(
                 for rel, info in {**diff.new, **diff.modified}.items()
                 if rel not in frozen.get(src_name, ()) and rel not in held_files.get(src_name, ())
             }
-            base_path = Path(src_data["base_path"])
-            src_cfg = source_by_name.get(src_name, {})
 
             if verbose and not quiet:
                 console.print(
                     f"\n[bold]Uploading {len(to_upload)} files from '{src_name}'...[/bold]"
                 )
 
-            uploaded = _upload_changed_blobs(
-                backend,
-                base_path,
-                to_upload,
-                device_id,
-                passphrase,
-                memory_kb,
-                verbose=(verbose and not quiet),
-                src_name=src_name,
-                source_type=src_cfg.get("type", "claude"),
-                max_file_size=max_file_size,
-                allow_hold=hold_eligible,
-            )
-            total_bytes += uploaded.bytes_transferred
-            if src_name in remote_sources and "vanished" in uploaded.held.values():
-                # A vanished file may mean its entire published root disappeared.
-                core._require_published_source_root(src_name, Path(src_cfg["path"]).expanduser())
-            # Apply the upload's patches and holds to the manifest BEFORE it is
-            # serialized: a settled re-read advertises its own revision, and a held
-            # file goes back to its accepted prior entry (or out), so the manifest
-            # never names a blob that was not put.
-            local_files = local_manifest["sources"][src_name]["files"]
-            local_files.update(uploaded.patches)
+            uploaded = upload(src_name, to_upload)
             upload_held |= bool(uploaded.held)
-            for rel, reason in uploaded.held.items():
-                prior = remote_sources.get(src_name, {}).get("files", {}).get(rel)
-                tombstoned = is_tombstoned(src_name, rel, (real_remote or {}).get("tombstones", {}))
-                if prior is not None and not tombstoned:
-                    local_files[rel] = dict(prior)
-                else:
-                    local_files.pop(rel, None)
-                if not tombstoned:
-                    held_files.setdefault(src_name, {})[rel] = reason
-            held_new = sum(1 for rel in uploaded.held if rel in diff.new)
-            held_modified = sum(1 for rel in uploaded.held if rel in diff.modified)
-            total_new += len(diff.new) - held_new
-            total_modified += len(diff.modified) - held_modified
-            total_deleted += len(diff.deleted)
-            if src_name not in MM_INTERNAL_SOURCE_NAMES:
-                content_files -= len(uploaded.held)
+            if attended and uploaded.held:
+                check_upload_root(src_name, uploaded)
+                # Keep the original scan entries intact until the final check.
+                recheck_uploads.append((src_name, diff, uploaded))
+            else:
+                apply_upload(src_name, diff, uploaded)
+
+        if recheck_uploads:
+            time.sleep(_HELD_RECHECK_SETTLE_S)
+            for src_name, diff, uploaded in recheck_uploads:
+                source = local_manifest["sources"][src_name]
+                base = Path(source["base_path"])
+                for rel in list(uploaded.held):
+                    try:
+                        if manifest.nested_repo_root(
+                            (base / rel).parent, base, strict=True, source_name=src_name
+                        ):
+                            continue
+                        retry = upload(src_name, {rel: source["files"][rel]})
+                    except SnapshotError:
+                        # Retain this hold without losing successful siblings.
+                        continue
+                    uploaded.bytes_transferred += retry.bytes_transferred
+                    uploaded.patches.update(retry.patches)
+                    del uploaded.held[rel]
+                    uploaded.held.update(retry.held)
+                apply_upload(src_name, diff, uploaded)
 
     if dry_run:
         if show:
@@ -3133,7 +3144,6 @@ def _push_core(
             content_accepted=False,
             published_content_files=published_content_files,
             usage_published=False,
-            catching_up_readers=catching_up,
             metadata_updated=result_observer is not None
             and not published_content_files
             and any(
@@ -3512,8 +3522,19 @@ def _retro_catchup_pending(sources: list[dict], device_id: str) -> bool:
         scan = events.latest_event_rows(events_dir, device_id, {"mm-push"})
         projected = events.project_recorded_capture(scan.rows.get("mm-push"))
         cache = events.read_git_capture_cache()
+        if (
+            cache.get("discovery_resume_after")
+            or cache.get("prober_resume_after")
+            or cache.get("pending_refresh_since")
+        ):
+            return True
+        session_resume = cache.get("session_resume_after")
+        if session_resume and any(
+            str(path) in session_resume for path in events_tail._enabled_claude_paths(sources)
+        ):
+            return True
         if projected is None:
-            return bool(cache.get("discovery_resume_after") or cache.get("pending_refresh_since"))
+            return False
         since = (
             scan.cursor.since
             if scan.cursor is not None
@@ -3525,8 +3546,6 @@ def _retro_catchup_pending(sources: list[dict], device_id: str) -> bool:
         return bool(
             projected.get("discovery") == "partial"
             or projected.get("walk_budget_aborts")
-            or cache.get("discovery_resume_after")
-            or cache.get("pending_refresh_since")
             or events.count_pending_repositories([], since)
         )
     except (OSError, ValueError):

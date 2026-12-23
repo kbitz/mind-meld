@@ -7994,7 +7994,7 @@ class TestCompleteSnapshots:
         real_upload = cli_module._upload_changed_blobs
 
         def drop_then_upload(*a, **kw):
-            (env["memory"] / "c.md").unlink()
+            (env["memory"] / "c.md").unlink(missing_ok=True)
             return real_upload(*a, **kw)
 
         monkeypatch.setattr(cli_module, "_upload_changed_blobs", drop_then_upload)
@@ -8393,7 +8393,7 @@ class TestHeldFiles75A:
         calls = self._scan_flaky(monkeypatch, {"a.md"})
         result = self._push()
         assert result.exit_code == 0, result.output
-        assert calls["a.md"] == 2  # scan read plus exactly one retry
+        assert calls["a.md"] == 4  # two attempts in each pass
         text = self._text(result)
         assert "1 file held." in text
         assert f"claude:{self.REL}" not in text
@@ -8702,7 +8702,7 @@ class TestHeldFiles75A:
         seen = self._spy_core(monkeypatch)
         result = self._push()
         assert result.exit_code == 0, result.output
-        assert calls == {"a.md": 2, "c.md": 2}
+        assert calls == {"a.md": 4, "c.md": 4}
         (core,) = seen
         assert [(src, rel) for src, rel, _reason in core.held] == [
             ("claude", "projects/-app/memory/a.md"),
@@ -8878,10 +8878,8 @@ class TestHeldFiles75A:
             names = [c.get("name") for c in cfgs]
             rescan = names == ["mm-events"]
             state["phase"] = "rescan" if rescan else "scan"
-            try:
-                manifest = real_build(*a, **kw)
-            finally:
-                state["phase"] = "idle"
+            # Include the post-scan recheck in the same simulated write.
+            manifest = real_build(*a, **kw)
             if not rescan and after_scan is not None:
                 after_scan()
             return manifest
@@ -8973,6 +8971,123 @@ class TestHeldFiles75A:
         assert self._entry(env, rel, "mm-events")["sha256"] == prior
         assert self._blob_exists(env, prior)
         assert not any(k.endswith("x.jsonl") for k in self._published(env)["tombstones"])
+
+
+class TestHeldFileRecheck:
+    @pytest.fixture
+    def setup_push(self, tmp_path, monkeypatch):
+        helper = TestHeldFiles75A()
+        env = helper._prepare(tmp_path, monkeypatch)
+        monkeypatch.setattr(cli_module, "_HELD_RECHECK_SETTLE_S", 0, raising=False)
+        assert helper._push().exit_code == 0
+        return helper, env
+
+    @pytest.mark.parametrize("phase", ["scan", "upload"])
+    def test_only_change_settles_after_main_pass(self, setup_push, monkeypatch, phase, tmp_path):
+        helper, env = setup_push
+        (env["memory"] / "a.md").write_text("new bytes")
+        owner = cli_module.manifest if phase == "scan" else cli_module
+        calls = helper._flaky_reader(
+            monkeypatch,
+            owner,
+            owner.read_file_revision,
+            {"a.md"},
+            times=2,
+            reason="changed",
+            when=None,
+            before_first=None,
+        )
+        seen = helper._spy_core(monkeypatch)
+        result = helper._push()
+        assert result.exit_code == 0, result.output
+        assert calls == {"a.md": 3}
+        assert not seen[0].held and " held." not in helper._text(result)
+        assert (seen[0].total_new, seen[0].total_modified, seen[0].content_files) == (0, 1, 1)
+        assert seen[0].bytes_transferred > 0
+        digest = helper._entry(env, helper.REL)["sha256"]
+        assert digest == helper._digest("new bytes")
+        assert helper._blob_exists(env, digest)
+        peer = helper._peer_pull(env, tmp_path, monkeypatch)
+        assert (peer / helper.REL).read_text() == "new bytes"
+
+    def test_upload_settles_on_different_bytes_alongside_a_continuing_write(
+        self, setup_push, monkeypatch
+    ):
+        helper, env = setup_push
+        memory = env["memory"]
+        (memory / "a.md").write_text("scanned")
+        (memory / "c.md").write_text("new")
+        calls = helper._upload_flaky(monkeypatch, {"c.md"})
+        settled = helper._flaky_reader(
+            monkeypatch,
+            cli_module,
+            cli_module.read_file_revision,
+            {"a.md"},
+            times=2,
+            reason="changed",
+            when=None,
+            before_first=None,
+        )
+        waits = []
+
+        def settle(seconds):
+            waits.append(seconds)
+            (memory / "a.md").write_text("settled")
+
+        monkeypatch.setattr(cli_module.time, "sleep", settle)
+        seen = helper._spy_core(monkeypatch)
+        result = helper._push()
+        assert result.exit_code == 0, result.output
+        assert waits == [0] and settled == {"a.md": 4} and calls == {"c.md": 4}
+        assert "1 file held." in result.stdout
+        assert (seen[0].total_new, seen[0].total_modified, seen[0].content_files) == (0, 1, 1)
+        digest = helper._entry(env, helper.REL)["sha256"]
+        assert digest == helper._digest("settled")
+        assert helper._blob_exists(env, digest)
+        assert not helper._blob_exists(env, helper._digest("scanned"))
+        assert helper._entry(env, "projects/-app/memory/c.md") is None
+
+    def test_still_changing_keeps_prior_without_extra_output(self, setup_push, monkeypatch):
+        helper, env = setup_push
+        (env["memory"] / "a.md").write_text("new bytes")
+        with monkeypatch.context() as m:
+            calls = helper._scan_flaky(m, {"a.md"})
+            result = helper._push()
+        assert result.exit_code == 0, result.output
+        assert calls == {"a.md": 4}
+        assert result.stdout.splitlines()[-1] == "Push: 1 file held."
+        assert not result.stderr
+        assert helper._entry(env, helper.REL)["sha256"] == helper._digest("old bytes")
+        assert helper._push().exit_code == 0
+        assert helper._entry(env, helper.REL)["sha256"] == helper._digest("new bytes")
+
+    def test_wait_only_on_holds_and_vanished_stays_held(self, setup_push, monkeypatch):
+        helper, env = setup_push
+        path = env["memory"] / "a.md"
+        sleeps = []
+
+        def settle(seconds):
+            sleeps.append(seconds)
+            path.unlink()
+
+        monkeypatch.setattr(cli_module.time, "sleep", settle)
+        assert helper._push().exit_code == 0
+        assert sleeps == []
+        helper._scan_flaky(monkeypatch, {"a.md"}, times=2)
+        result = helper._push("--verbose")
+        assert result.exit_code == 0, result.output
+        assert sleeps == [0]
+        assert "gone while being read" in helper._text(result)
+        assert helper._entry(env, helper.REL)["sha256"] == helper._digest("old bytes")
+
+    def test_autopush_holds_after_two_reads(self, setup_push, monkeypatch):
+        helper, env = setup_push
+        (env["memory"] / "a.md").write_text("new bytes")
+        calls = helper._scan_flaky(monkeypatch, {"a.md"}, times=2)
+        result = runner.invoke(app, ["autopush"])
+        assert result.exit_code == 0
+        assert calls == {"a.md": 2}
+        assert helper._entry(env, helper.REL)["sha256"] == helper._digest("old bytes")
 
 
 @pytest.fixture
@@ -13195,7 +13310,7 @@ def test_no_row_prerequisites_keep_activity_walk_and_cursor(capture61, monkeypat
 
 
 def test_attended_push_deadline_after_warm_gets_an_honest_diagnostic(capture61, monkeypatch):
-    """The warm already spent the attended allowance; do not promise it again."""
+    """A deadline even after warming is a reader failure."""
     exhausted = _mm_host_usage.HostUsageResult({}, complete=False, reason="deadline")
     monkeypatch.setattr(_mm_codex_host, "read_codex_usage", lambda **kw: exhausted)
     monkeypatch.setattr(_mm_host_registry, "warm_host_cache_inline", lambda **kw: exhausted)
@@ -13203,7 +13318,7 @@ def test_attended_push_deadline_after_warm_gets_an_honest_diagnostic(capture61, 
     assert result.exit_code == 0, result.output
     flat = " ".join(result.stderr.split())
     assert "(no-row)" in flat and "(codex deadline)" in flat
-    assert "Attended warming also exhausted its allowance" in flat
+    assert "The warm retry did not finish" in flat
     assert "the next attended mm push retries automatically" in flat
     assert "can warm cold readers" not in flat
     assert "without that budget" not in flat
@@ -13293,7 +13408,7 @@ def test_capture_warning_token_names_the_phase_or_the_partial_row(capture61, mon
     else:
         # Codex still contributes, so a row exists and is published; only muse is declared.
         assert "Usage capture (readers): host-usage snapshot skipped (muse deadline)" in flat
-        assert "Attended warming also exhausted its allowance" in flat
+        assert "The warm retry did not finish" in flat
         assert len(hosts) == 1
         assert hosts[0]["token_sources"] == ["codex"]
         assert hosts[0]["degraded_sources"] == ["muse"]
@@ -16687,7 +16802,7 @@ def test_recapture_then_push_and_status_clear_slow_git_loop_under_default_cap(
         lambda *_a, **_kw: _mm_events.GitRootDiscovery([repo_a, repo_b], []),
     )
     # 0.7 s per repo exceeds the old 500 ms interactive walk budget across 2 repos,
-    # while fitting inside recapture's 120 s budget and the 30 s default attended cap.
+    # while fitting inside recapture's 120 s budget and the 30 s per-repository timeout.
     _put_slow_git_first_on_path(tmp_path, monkeypatch, 0.7)
 
     recap = runner.invoke(app, ["recapture", "7d"])
@@ -17416,8 +17531,8 @@ def test_track_125a_attended_pushes_resume_stopped_scans_and_clear_catching_up(
     (memory / "resume125.md").write_text("push 1")
     push1 = runner.invoke(app, ["push", "--verbose"])
     assert push1.exit_code == 0, push1.output
-    assert "codex usage catching up (1 left)" in push1.output
-    assert "git capture catching up (1 left)" in push1.output
+    assert "catching up" not in push1.output
+    assert "git walk dropped 1 repositories" in push1.output
 
     status1 = " ".join(runner.invoke(app, ["status"]).output.split())
     assert "codex usage catching up (1 left)" in status1
@@ -17561,12 +17676,12 @@ def test_cursor_hold_recovers_on_complete_capture_and_preserves_held_interval_co
     assert "bbb0002" in captured_shas
 
 
-def test_attended_push_prints_owner_action_notice_before_outcome_and_skips_advisory_or_catching_up(
+def test_attended_push_prints_owner_action_notice_before_outcome_and_skips_advisory(
     capture61, monkeypatch
 ):
     """Track 149A: attended `mm push` prints one `mm: notice:` line before `Push:`
     when a degraded run names an owner action (without duplicating under `-v`),
-    and prints none for advisory 0-repo discovery or auto-continuing catch-up."""
+    and prints none for advisory 0-repo discovery."""
     monkeypatch.setattr(core, "_maybe_prompt_migration", lambda *a, **k: None)
     monkeypatch.setattr(events_tail, "_default_host_readers", lambda *a, **k: ())
     resolve_push_cursor = _mm_events.resolve_push_cursor
@@ -17620,7 +17735,7 @@ def test_attended_push_prints_owner_action_notice_before_outcome_and_skips_advis
     assert res_empty.exit_code == 0, res_empty.output
     assert res_empty.stderr == ""
 
-    # 3. Auto-continuing git catch-up prints no owner-action notice on non-verbose push.
+    # 3. An injected abort still reports the unrecovered cursor and records the walk loss.
     monkeypatch.setattr(_mm_events, "resolve_push_cursor", resolve_push_cursor)
     assert resolve_push_cursor(capture61["dayfile"].parent, "dev-a").held
     monkeypatch.setattr(
@@ -17635,14 +17750,13 @@ def test_attended_push_prints_owner_action_notice_before_outcome_and_skips_advis
         "_walk_one_repo",
         lambda root, *a, **kw: (None, _mm_events.WALK_SKIP_BUDGET_ABORT),
     )
-    monkeypatch.setattr(_mm_events, "count_pending_repositories", lambda *a, **k: 1)
-    (memory / "notice3.md").write_text("catching up")
+    (memory / "notice3.md").write_text("walk aborted")
     res_catchup = runner.invoke(app, ["push"])
     assert res_catchup.exit_code == 0, res_catchup.output
-    assert res_catchup.stderr == ""
+    assert res_catchup.stderr.splitlines() == [expected_notice]
     details = cli_module.attemptlog.read_runs()["runs"]["push"]["degradations"]
     assert events_tail._CURSOR_HOLD_DEGRADATION in details
-    assert "git capture catching up (1 left) — the next attended mm push continues it" in details
+    assert events_tail._GIT_WALK_DEGRADATION.format(n=1) in details
 
 
 def test_recapture_machine_neutral_wording_pins(capture61, monkeypatch):
@@ -17956,38 +18070,6 @@ def test_interrupted_timing_write_releases_attended_push_lock_165b(capture61, mo
             ["Push: no content changes; no new usage."],
         ),
         (
-            cli_module.PushResult(
-                published_content_files=0,
-                usage_published=True,
-                catching_up_readers=("Grok",),
-            ),
-            ["Push: no content changes; usage published (Grok catching up)."],
-        ),
-        (
-            cli_module.PushResult(
-                published_content_files=0,
-                usage_published=True,
-                catching_up_readers=("Codex", "Grok"),
-            ),
-            ["Push: no content changes; usage published (Codex, Grok catching up)."],
-        ),
-        (
-            cli_module.PushResult(
-                published_content_files=2,
-                usage_published=True,
-                catching_up_readers=("Grok",),
-            ),
-            ["Push: 2 content changes published; usage published (Grok catching up)."],
-        ),
-        (
-            cli_module.PushResult(
-                published_content_files=0,
-                usage_published=False,
-                catching_up_readers=("Grok",),
-            ),
-            ["Push: no content changes; no new usage (Grok catching up)."],
-        ),
-        (
             cli_module.PushResult(published_content_files=1, usage_published=False),
             ["Push: 1 content change published."],
         ),
@@ -18080,7 +18162,7 @@ def test_attended_push_reports_queued_events_file_and_ignores_delete_only_events
     assert rel not in cli_module._mm_events_files(_accepted(status77))
 
 
-def test_attended_push_partial_capture_catching_up_readers_167a(capture61, monkeypatch):
+def test_attended_push_partial_capture_reports_only_published_changes(capture61, monkeypatch):
     from mind_meld import host_registry
 
     monkeypatch.setattr(events_tail, "_warm_host_cache_with_notice", lambda *a, **k: None)
@@ -18119,7 +18201,7 @@ def test_attended_push_partial_capture_catching_up_readers_167a(capture61, monke
     def grok_unsupported(**_kw):
         return _mm_host_usage.HostUsageResult({}, complete=False, reason="unsupported")
 
-    # 0. Partial capture with unchanged usage -> no new usage (Grok catching up).
+    # 0. Partial capture with unchanged usage -> no new usage.
     monkeypatch.setattr(
         events_tail,
         "_default_host_readers",
@@ -18127,22 +18209,22 @@ def test_attended_push_partial_capture_catching_up_readers_167a(capture61, monke
     )
     r0 = runner.invoke(app, ["push"])
     assert r0.exit_code == 0, r0.output
-    assert r0.stdout == "Push: no content changes; no new usage (Grok catching up).\n"
+    assert r0.stdout == "Push: no content changes; no new usage.\n"
 
     # 1. Partial capture with growth: Codex grows, Grok hits deadline -> usage published.
     usage_counter[0] = 100
     r1 = runner.invoke(app, ["push"])
     assert r1.exit_code == 0, r1.output
-    assert r1.stdout == "Push: no content changes; usage published (Grok catching up).\n"
+    assert r1.stdout == "Push: no content changes; usage published.\n"
 
-    # 2. Content changes + partial capture with growth -> content + usage + Grok catching up.
+    # 2. Report both published content and usage even if one reader failed.
     usage_counter[0] = 200
     memory = capture61["claude"] / "projects/-Users-user-myapp/memory"
     (memory / "c1.md").write_text("one\n")
     (memory / "c2.md").write_text("two\n")
     r2 = runner.invoke(app, ["push"])
     assert r2.exit_code == 0, r2.output
-    assert r2.stdout == "Push: 2 content changes published; usage published (Grok catching up).\n"
+    assert r2.stdout == "Push: 2 content changes published; usage published.\n"
 
     usage_counter[0] = 300
     monkeypatch.setattr(
@@ -18156,11 +18238,9 @@ def test_attended_push_partial_capture_catching_up_readers_167a(capture61, monke
     )
     multiple = runner.invoke(app, ["push"])
     assert multiple.exit_code == 0, multiple.output
-    assert (
-        multiple.stdout == "Push: no content changes; usage published (Codex, Grok catching up).\n"
-    )
+    assert multiple.stdout == "Push: no content changes; usage published.\n"
 
-    # 3. All readers hit deadline (no-row) -> canonical order, with Antigravity last.
+    # 3. When every reader fails, there is no new usage row.
     monkeypatch.setattr(
         events_tail,
         "_default_host_readers",
@@ -18172,9 +18252,7 @@ def test_attended_push_partial_capture_catching_up_readers_167a(capture61, monke
     )
     r3 = runner.invoke(app, ["push"])
     assert r3.exit_code == 0, r3.output
-    assert r3.stdout == (
-        "Push: no content changes; no new usage (Codex, Grok, Antigravity catching up).\n"
-    )
+    assert r3.stdout == ("Push: no content changes; no new usage.\n")
 
     # 4. Non-deadline reader failure does not emit catching up.
     usage_counter[0] = 400
@@ -18404,7 +18482,7 @@ def test_attended_push_reader_dropout_on_deadline_does_not_claim_usage_published
     assert r_both.exit_code == 0, r_both.output
     assert r_both.stdout == "Push: no content changes; usage published.\n"
 
-    # Grok drops out on deadline while Codex is unchanged -> no new usage (Grok catching up).
+    # Grok drops out on deadline while Codex is unchanged -> no new usage.
     monkeypatch.setattr(
         events_tail,
         "_default_host_readers",
@@ -18418,9 +18496,9 @@ def test_attended_push_reader_dropout_on_deadline_does_not_claim_usage_published
     )
     r_drop = runner.invoke(app, ["push"])
     assert r_drop.exit_code == 0, r_drop.output
-    assert r_drop.stdout == "Push: no content changes; no new usage (Grok catching up).\n"
+    assert r_drop.stdout == "Push: no content changes; no new usage.\n"
 
-    # Codex grows while Grok still hits deadline -> usage published (Grok catching up).
+    # Codex grows while Grok still hits deadline -> usage published.
     codex_grown = {"codex": {day: {"input": 150, "cache_create": 0, "cache_read": 0, "output": 60}}}
     monkeypatch.setattr(
         events_tail,
@@ -18435,7 +18513,7 @@ def test_attended_push_reader_dropout_on_deadline_does_not_claim_usage_published
     )
     r_grow = runner.invoke(app, ["push"])
     assert r_grow.exit_code == 0, r_grow.output
-    assert r_grow.stdout == "Push: no content changes; usage published (Grok catching up).\n"
+    assert r_grow.stdout == "Push: no content changes; usage published.\n"
 
 
 def test_attended_push_ignores_peer_event_files_171a(capture61):

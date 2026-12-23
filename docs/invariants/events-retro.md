@@ -7,7 +7,7 @@ Read BEFORE editing any of these:
 - `src/mind_meld/statusflow.py` — `status` / `diag` / `_collect_diag_state`
 - `src/mind_meld/cli.py` — `PushResult.events_degradations`
 - `src/mind_meld/statusflow.py` — `_breadcrumb_staleness_suffix` / `_host_usage_blocker` / `_host_read_budgets` / `_host_complete_read_line` / `_host_read_sweep_line`
-- `src/mind_meld/events_tail.py` — `_run_events_tail` / `_run_events_backfill` / `_configured_device_name` / `_identity_inputs_digest_for_push` / `_decide_token_walk_policy` / `_enabled_claude_paths` / `_capture_host_usage` / `_default_host_readers` / `_host_skip_phrase` / `HostReadEvidence` / `host_read_age` / `resolve_host_read_budget` / `resolve_capture_budget` / `resolve_attended_capture_cap` / `_host_phase_ms` / `_warm_host_cache_with_notice` / `HostUsageCapture` / `_merge_host_usage_maps` / `_merge_warm_retry_capture` / `HOST_USAGE_READ_BUDGET_*` / `WARMABLE_HOST_READERS` / `_HOST_PERMANENT_REASONS` / `phase_timer_scope`
+- `src/mind_meld/events_tail.py` — `_run_events_tail` / `_run_events_backfill` / `_configured_device_name` / `_identity_inputs_digest_for_push` / `_decide_token_walk_policy` / `_enabled_claude_paths` / `_capture_host_usage` / `_default_host_readers` / `_host_skip_phrase` / `HostReadEvidence` / `host_read_age` / `resolve_host_read_budget` / `resolve_capture_budget` / `resolve_catchup_scan_cap` / `attended_push_host_budget` / `UNCAPPED_SCAN_MS` / `CATCHUP_SCAN_CAP_MS` / `_host_phase_ms` / `_warm_host_cache_with_notice` / `HostUsageCapture` / `_merge_host_usage_maps` / `_merge_warm_retry_capture` / `HOST_USAGE_READ_BUDGET_*` / `WARMABLE_HOST_READERS` / `_HOST_PERMANENT_REASONS` / `phase_timer_scope`
 - `src/mind_meld/pushtimings.py` — `PhaseTiming` / `PhaseTimer` / `PUSH_TIMINGS_PATH` / `PUSH_KINDS` / `record_push_timings` / `read_push_timings` / `diag_timings_state` / `format_verbose_timings`
 - `src/mind_meld/capturecatchup.py` — `CATCHUP_LOCK_PATH` / `CATCHUP_STATE_PATH` / `is_catchup_running` / `start_detached_catchup` / `read_catchup_state` / `record_catchup_state` / `catchup_observation` / `covers_deadline_backlog` / `diag_catchup_state` / `run_catchup` / `_detached_main`
 - `src/mind_meld/skill_link.py` — `_ensure_retro_skill_links` / `_skill_link*_check_due*` / `_resolve_retro_skill_src` / `_skill_store_dir` / `_publish_skill_store` / `_prepare_store_dir` / `_should_publish` / `_store_needs_refresh` / `diagnose_skill_links` / `render_skill_status` / `BROKEN_SKILL_STATUSES` / `_emit_status_notice` / `_marker_dir` / `AGENT_ROWS` / `_descriptor_for` / `_real_guard_paths` / `consented_agent_keys` / `_row_is_consented` / `AgentRow.consent_source` / `_owned_store_exists` / `_marker_exists`
@@ -22,7 +22,7 @@ Read BEFORE editing any of these:
 - `src/mind_meld/attemptlog.py` — local attended-attempt writer, validation and read/render states (65A)
 - `src/mind_meld/identity.py` — `gather_local_identities` / `refresh_identity_cache` / `read_cached_identities` / `_normalize_cache` / `_is_cache_stale` / `_store_refresh` / `_persist_or_yield_concurrent` / `_persist_force` / `CACHE_PATH` / `TTL_SECONDS`
 - `src/mind_meld/skills/retro_fleet/aggregator.py` — `aggregate` / `aggregate_local_emails_from_events` / `aggregate_git` / `aggregate_sessions` / `aggregate_host_usage` / `_accept_host_usage_snapshot` / `_aggregate_git_period_pair` / `gather_author_emails` / `_emit_custom_path_notice_if_due` / `FoldedGroup` / `UnregisteredDevice` / `RegistrationResolution` / `get_unregistered_device_names` / `_resolve_unregistered_registrations` / `_event_device_names` / `_normalize_device_name` / `_windowed_host_by_model_scoped` / `_serialize_host_snapshot`
-- `src/mind_meld/config.py` — `MM_INTERNAL_SOURCE_NAMES` / `_bootstrap_mm_events_path` / `DEFAULT_SOURCES` / `_validate_skills` / `_validate_str_list` / `HOST_USAGE_BUDGET_MAX_MS` / `DEFAULT_ATTENDED_CAPTURE_CAP_MS` / `ATTENDED_CAPTURE_CAP_MAX_MS`
+- `src/mind_meld/config.py` — `MM_INTERNAL_SOURCE_NAMES` / `_bootstrap_mm_events_path` / `DEFAULT_SOURCES` / `_validate_skills` / `_validate_str_list` / `HOST_USAGE_BUDGET_MAX_MS`
 - `src/mind_meld/token_usage.py` — `walk_session_metadata` token-cache wiring
 
 Tests: `tests/test_events.py`, `tests/test_identity.py`, `tests/test_init_events_backfill.py`, `tests/test_gc_events.py`, `tests/test_retention.py`, `tests/test_retro_fleet_aggregator.py`, `tests/test_skill_link.py`, `tests/test_devices_json.py`, `tests/test_token_usage.py`, `tests/test_host_usage.py` (readers), `tests/test_host_adapter_contract.py` (host reader contract), `tests/test_host_usage_snapshot.py` (capture policy), `tests/test_agy_usage.py`, `tests/test_diag.py`, `tests/test_root_probers.py` (host-record root probers), `tests/test_recapture.py`.
@@ -148,9 +148,18 @@ Track 7B wires `events.py` (Track 7A foundation, v0.10.2) into the push hot path
 
 3. **`mm-events`-resolved gate, NOT `disabled_sources` (Codex C1).** The gate is `next((s for s in sources if s.get("name") == "mm-events"), None) is not None`. This covers fresh / migrated / un-migrated configs uniformly: a config that pre-dates v0.10.1 simply has no `mm-events` entry and the tail no-ops, no migration prompt required. Gating only on `disabled_sources` would let pre-v0.10.1 configs accumulate local cruft forever (the `~/.local/share/mind-meld/events/` tree never created, never written). Real push explicitly bootstraps the default root before reaching the tail; a missing custom root is excluded from the tail entirely.
 
-4. **Wall-clock budget (Codex C4 + C5; walk-scoped v0.12.9).** `WALK_TIME_BUDGET_AUTOPUSH_MS` (250) for `quiet=True` (autopush hook). `WALK_TIME_BUDGET_INTERACTIVE_MS` (500) remains the session-walk cap for init and for an attended push that sets `host_usage_interactive_budget_ms` without either capture key. With `capture_budget_ms` or `attended_capture_cap_ms` set, or with none of those keys set, the attended tail uses the scan-cap partition's shared deadline, so that session walk is not capped at 500 ms (see **One capture budget** below). The deadline is plumbed through to `walk_session_metadata` via the new keyword-only `deadline_monotonic` param — `_read_cwd_from_latest_jsonl` reads jsonl line-by-line until a `cwd` field appears, so a single pathological project can blow the budget without per-project deadline checks. On autopush, init, and that legacy-only attended push, the `mm: notice: events tail budget exceeded` notice reports specifically on the **session-metadata walk**: `deadline` is reset (events_tail.py) AFTER `walk_git_projects` runs, so the git walk is NOT in this comparison — it self-bounds via its own `total_budget_ms` arg. A partitioned attended tail passes one `deadline_monotonic` through discovery, the git walk, token warm and the session walk, so earlier phases can exhaust that notice's deadline. Git-walk repository loss is a separate degradation (`session_walk_exceeded_budget` is the session-walk flag; do not rename it back). The flag that used to be called `walk_exceeded_budget` measured the session walk and is why git-walk loss was invisible. The check compares a `walk_done = time.monotonic()` snapshot captured the moment the session walk finishes against `deadline`, NOT a post-write `time.monotonic()`. **Load-bearing (v0.12.9):** the snapshot MUST precede `identity.gather_local_identities(allow_refresh=True)` (events_tail.py), whose cold path runs a synchronous refresh bounded by its OWN timeouts (`identity._GIT_GLOBAL_TIMEOUT_S` + `_PER_REPO_BUDGET_S` + `_GH_TIMEOUT_S` ≈ up to 10s, 7d TTL). Pre-v0.12.9 the check sat after the gather + write, so a routine cold identity refresh tripped the walk-budget notice even though the walk itself finished in ~200ms — a misleading signal (the gather emits its own `refreshing identity cache (one-off)` line; the two concerns are now orthogonal). `_run_events_backfill` mirrors this exactly: its `walk_done` snapshot precedes the deliberate `refresh_identity_cache(force=True)` init warm, which ALWAYS runs. Do NOT move either snapshot back below the identity gather. The notice remains a visible-failure-contract signal (the push/init proceeds regardless).
+4. **Session walk timing.** Autopush gets `WALK_TIME_BUDGET_AUTOPUSH_MS` (250 ms)
+   and init gets `WALK_TIME_BUDGET_INTERACTIVE_MS` (500 ms) after the git walk.
+   The deadline reaches `walk_session_metadata` and individual JSONL reads.
+   Only a session overrun sets `session_walk_exceeded_budget`. Git loss is
+   recorded independently. Attended push finishes both walks. The check compares a `walk_done = time.monotonic()` snapshot captured the moment the session walk finishes against `deadline`, NOT a post-write `time.monotonic()`. **Load-bearing (v0.12.9):** the snapshot MUST precede `identity.gather_local_identities(allow_refresh=True)` (events_tail.py), whose cold path runs a synchronous refresh bounded by its OWN timeouts (`identity._GIT_GLOBAL_TIMEOUT_S` + `_PER_REPO_BUDGET_S` + `_GH_TIMEOUT_S` ≈ up to 10s, 7d TTL). Pre-v0.12.9 the check sat after the gather + write, so a routine cold identity refresh tripped the walk-budget notice even though the walk itself finished in ~200ms — a misleading signal (the gather emits its own `refreshing identity cache (one-off)` line; the two concerns are now orthogonal). `_run_events_backfill` mirrors this exactly: its `walk_done` snapshot precedes the deliberate `refresh_identity_cache(force=True)` init warm, which ALWAYS runs. Do NOT move either snapshot back below the identity gather. The notice remains a visible-failure-contract signal (the push/init proceeds regardless).
 
-**Git-root discovery budget and reuse (Track 18C, classifier Track 29A).** Root discovery has its own cooperative deadline: `ROOT_DISCOVERY_BUDGET_AUTOPUSH_MS` (50) for autopush, `ROOT_DISCOVERY_BUDGET_ATTENDED_MS` (Track 106A: 1,500 ms) plus `E = T - B` for the partitioned attended tail, and `ROOT_DISCOVERY_BUDGET_INTERACTIVE_MS` (100) for init and a legacy-only attended push. Autopush, init, and a legacy-only attended push still run the git and session walks on separate budgets after that. The partitioned attended tail clamps that extended discovery budget to the shared tail deadline. Discovery can consume the entire tail share, leaving the Git and session walks unfinished (`session_walk_exceeded_budget` may record, and a later push resumes the retained progress). At cap equality, discovery keeps its previous 1,500 ms ceiling inside the default 2,000 ms tail share. `discover_git_roots`' own default deadline (100 ms), `mm diag` (50 ms) and the retro aggregator's gather are unchanged. `mm recapture`, its `--dry-run` and `mm refresh-identity` discover on `RECAPTURE_DISCOVERY_BUDGET_MS` (30 s). `events.discover_git_roots()` returns one frozen `GitRootDiscovery(roots, errors, exceeded)` that remains compatible with `roots, errors = ...`; capture retains that exact object and passes it to a cold tail gather or forced init identity refresh so one invocation never repeats the root probes. Explicit `[retro].repo_roots` classify before automatic probes. Their canonical order starts with Claude, then the provider and tool probers of Track 102A; incomplete passes rotate the automatic starting point ([below](#provider-and-tool-root-probers-track-102a)). The gstack prober was deleted in Track 29A — `repo-mode.json` never carried a root path — and Track 102A's census re-read gstack's project state and found no record naming a directory. The deadline is checked before every registry entry, JSONL file/line, and git-root classify step; classification is a `.git` + `HEAD`/`gitdir:` stat, not a `git rev-parse` subprocess. It is cooperative rather than a filesystem-interrupt guarantee: a system call already running may finish, but no later discovery step starts after expiry. Preserve successful roots and append the stable `git root discovery exceeded its time budget` forensic error with `exceeded=True`; never report it as a clean no-repositories result. `Path.exists()` / `Path.is_dir()` raise `PermissionError` on Python 3.11-3.13 and return False on 3.14+ (see the Python 3.14 audit item in docs/TODOS.md); the classifier body is `try/except OSError` and prober `validate()` sits inside the prober `try`, so one unreadable directory cannot abort the events tail. `mm diag` runs discovery at the autopush budget and is the support-facing observation surface.
+**Git-root discovery budget and reuse (Track 18C, classifier Track 29A).** Attended push completes discovery. Autopush keeps
+`ROOT_DISCOVERY_BUDGET_AUTOPUSH_MS` (50 ms) and init keeps
+`ROOT_DISCOVERY_BUDGET_INTERACTIVE_MS` (100 ms). The bounded background
+worker uses `ROOT_DISCOVERY_BUDGET_ATTENDED_MS` (1,500 ms) plus its extension
+within the tail deadline, or the interactive allowance for a standalone
+interactive setting. `discover_git_roots`' own default deadline (100 ms), `mm diag` (50 ms) and the retro aggregator's gather are unchanged. `mm recapture`, its `--dry-run` and `mm refresh-identity` discover on `RECAPTURE_DISCOVERY_BUDGET_MS` (30 s). `events.discover_git_roots()` returns one frozen `GitRootDiscovery(roots, errors, exceeded)` that remains compatible with `roots, errors = ...`; capture retains that exact object and passes it to a cold tail gather or forced init identity refresh so one invocation never repeats the root probes. Explicit `[retro].repo_roots` classify before automatic probes. Their canonical order starts with Claude, then the provider and tool probers of Track 102A; incomplete passes rotate the automatic starting point ([below](#provider-and-tool-root-probers-track-102a)). The gstack prober was deleted in Track 29A — `repo-mode.json` never carried a root path — and Track 102A's census re-read gstack's project state and found no record naming a directory. The deadline is checked before every registry entry, JSONL file/line, and git-root classify step; classification is a `.git` + `HEAD`/`gitdir:` stat, not a `git rev-parse` subprocess. It is cooperative rather than a filesystem-interrupt guarantee: a system call already running may finish, but no later discovery step starts after expiry. Preserve successful roots and append the stable `git root discovery exceeded its time budget` forensic error with `exceeded=True`; never report it as a clean no-repositories result. `Path.exists()` / `Path.is_dir()` raise `PermissionError` on Python 3.11-3.13 and return False on 3.14+ (see the Python 3.14 audit item in docs/TODOS.md); the classifier body is `try/except OSError` and prober `validate()` sits inside the prober `try`, so one unreadable directory cannot abort the events tail. `mm diag` runs discovery at the autopush budget and is the support-facing observation surface.
 
 **Resumable Git discovery and capture (Track 82A).** The private local
 `GIT_CAPTURE_CACHE_PATH` JSON cache contains `projects`, `discovery_resume_after`,
@@ -175,51 +184,40 @@ become a cached empty cwd or advance the resume marker. Deferred changes pin
 fully indexed project inventory incomplete. Newly discovered roots inherit that
 window. Session-metadata indexing remains outside this Track.
 
-**One capture budget, attended scan cap, and session indexing (Tracks 85A / 124A).** `[retro]
-capture_budget_ms` (integer, not bool, 250–60000; default 5000 via
-`events_tail.resolve_capture_budget`) is the initial attended capture budget, and
-`[retro] attended_capture_cap_ms` (integer, not bool, `effective capture_budget_ms`–60000
-`ATTENDED_CAPTURE_CAP_MAX_MS`; default 30000 `DEFAULT_ATTENDED_CAPTURE_CAP_MS` via
-`events_tail.resolve_attended_capture_cap`, or `capture_budget_ms` when larger) bounds
-total attended push scan time across the
-pre-scan `_capture_host_snapshot` (sweep + inline warm) and `_run_events_tail`
-(discovery, git walk capped at the tail share, token warm, session walk),
-excluding `build_manifest_v2` scan time. These are cooperative scan deadlines;
-in-flight calls, cache writes and running Git workers can finish later, so this is
-not a ceiling on total CLI runtime. When either key is configured (or under the
-default partition when neither key nor legacy `host_usage_interactive_budget_ms` is set),
-`resolve_host_read_budget` returns the host sweep budget (legacy value or 3000 ms default,
-capped at three fifths of the attended scan cap by `_host_phase_ms`, or three fifths of
-`capture_budget_ms` when `scan_cap=False` for `mm init` backfill) and stashes the
-total (`T = resolve_attended_capture_cap(config)[0]` for attended push, `B = resolve_capture_budget(config)[0]`
-for backfill) for `_capture_host_snapshot`, whose sweep and warm retries share that
-phase deadline; warmers receive the remaining `budget_s`/`deadline_s` only
-when `inspect.signature` shows they accept it, so one-arg test patches keep
-working. Elapsed attended host time is recorded in `events_tail` and the tail
-keeps at least two fifths of `T` plus whatever the host phase
-left unused (Track 101A; Track 85A split it in half). With extension `E = max(0, T - B)`,
-the partitioned attended tail passes `root_discovery_budget_ms = ROOT_DISCOVERY_BUDGET_ATTENDED_MS + E`,
-`git_budget_ms = min(git_walk_budget_ms(quiet=False, since=since) + E, tail_budget_ms)`,
-and `per_repo_cap_ms = PER_REPO_TIMEOUT_CAP_MS + E` (via `_accepted_kwargs`), so setting
-`attended_capture_cap_ms = capture_budget_ms` (`E = 0`) reproduces the pre-124A ceilings
-exactly while the 30 s default cap gives slow repositories and cold warmable readers
-more time before reporting unfinished capture. The tail's git walk, token warm and session walk share ONE absolute
-deadline minted from that share, so the share is spent once across phases,
-not once per phase (if discovery exhausts the deadline, `walk_git_projects`
-records `WALK_SKIP_BUDGET_ABORT` for discovered roots without spawning worker
-threads). With only the legacy interactive key configured, the concurrent
-host sweep uses that key's allowance per reader. Warm retries keep separate
-allowances, and the tail keeps its legacy budgets. With
-no key set the 30000 ms attended cap partitions both phases on attended push (and 5000 ms on `mm init` backfill), so the attended
-session walk is no longer capped at the legacy 500 ms. Autopush uses separate
-walk and discovery budgets, gives each enabled host reader an equal 1,000 ms per-provider deadline concurrently, and never warms.
+**One-run attended capture and session indexing (O7.2, O8.2).**
+A real `mm push`, including an agent invocation, completes all pending capture
+without an overall scan budget. Every consented reader can finish the sweep
+and a cold reader's warm retry. Discovery, the git walk, token warm and the
+session inventory also run to completion. Keep the cursors, caches, consent
+checks and substantive-change gate. Healthy idle pushes skip activity work.
+
+`events_tail.UNCAPPED_SCAN_MS` (86,400,000) is the finite sentinel passed to
+scan APIs where `None` selects a short default. It fits the host cache's
+maximum allotment and thread waits. Never present it as a budget. Host,
+discovery, git and session phase timings record `budget_ms=None`, including
+warm retries. `attended_push_host_budget` stashes that sentinel for
+`_capture_host_snapshot`, which consumes it without partition or reserves.
+Each repository still has a 30 s safety timeout
+(`events.RECAPTURE_PER_REPO_TIMEOUT_MS`, read at call time). Record a timeout
+once through `_GIT_WALK_DEGRADATION` and continue the other repositories.
+SQLite, identity, mesh and index timeouts remain independent.
+
+The removed `[retro] attended_capture_cap_ms` setting is ignored.
+`capture_budget_ms` (integer 250–60000, default 5000) bounds init host
+capture and sets the background worker's minimum. With
+`resolve_host_read_budget(interactive=True)`, init uses `scan_cap=False` and
+catch-up uses `resolve_catchup_scan_cap`. By default the sweep gets at most
+3000 ms and the shared sweep and warm phase gets three fifths of the
+applicable total via `_host_phase_ms`. An explicit interactive setting alone
+retains its independent retry allowance. Autopush gives each reader its own
+concurrent deadline (default 1000 ms) and never warms.
 Config validation checks an explicit `host_usage_autopush_budget_ms` against
-`capture_budget_ms` when set (never `attended_capture_cap_ms`) and against an explicitly set legacy interactive
+`capture_budget_ms` when set and against an explicitly set legacy interactive
 value (the legacy rule). When neither key is set, an explicit autopush budget still must not
 exceed the 3000 ms interactive default. When both ceilings apply, an explicit autopush budget
 must not exceed the smaller one. When `host_usage_autopush_budget_ms` is unset,
 `resolve_host_read_budget(config, interactive=False)` clamps the 1000 ms default to
-`min(HOST_USAGE_READ_BUDGET_AUTOPUSH_MS, ceiling)` against the active attended ceiling
+`min(HOST_USAGE_READ_BUDGET_AUTOPUSH_MS, ceiling)` against the active ceiling
 (`capture_budget_ms` and/or `host_usage_interactive_budget_ms`, else 3000 ms), returning
 `(clamped_ms, "default")` so configs that set `capture_budget_ms` or
 `host_usage_interactive_budget_ms` in `250..999` remain valid without an explicit
@@ -398,18 +396,17 @@ rows that still carried paths on disk, and moving no repository cursor while
 still advancing `last_committed_push_ts` when neither source has paths). A
 failed or size-skipped append never advances cursors.
 
-Attended push may cross the substantive-change gate when Git catch-up is pending,
-including a usage-only refresh or no-content push. Dry runs and autopush retain
-their existing gates. Healthy no-content attended pushes still omit activity.
+The attended change gate also opens for pending Git work or a saved discovery,
+prober or enabled Claude session cursor, even without content changes. Use
+the existing cache read. Healthy no-content pushes still omit activity.
+Dry runs and autopush retain their gates.
 `mm status` reports `catching up (N left)` for pending repositories and names the next `mm push` within the retained
 90-day window; a floored incomplete cursor, older gap, empty discovery, walk errors
 without budget aborts, or at least three incomplete captures uses the explicit
 recapture remedy. `mm diag` exposes read-only `git_capture.fresh.pending_repos` in
-both formats. On an attended push, an abort-only walk stop with pending repositories
-words its degradation as `git capture catching up (N left) — the next attended mm push continues it`,
-while quiet autopush tail degradation literals remain unchanged for breadcrumb consumers.
-This Git-only continuation does not replace the other capture budgets or claim
-complete O2.1 capture for session metadata or the fleet.
+both formats. A real attended push never reports a catch-up count. Status,
+diag and fleet reports retain progress from hooks, background work and older
+peers. Quiet tail degradation literals stay stable for breadcrumb consumers.
 
 **Incomplete identity discovery never refreshes cache.** When the supplied `GitRootDiscovery` is incomplete, identity may return `cached identities ∪ newly gathered identities` to that event only, under the phase-3 cache lock. It MUST NOT write cache bytes or `refreshed_at`, even for `refresh_identity_cache(force=True)`: persisting that union would make identities removed from config or a repository survive as trusted local identities. A later complete refresh remains authoritative and may prune them. `mm refresh-identity` therefore runs discovery to completion first, on `RECAPTURE_DISCOVERY_BUDGET_MS` (30 s), and so reads the repository-local email of every repository a completed discovery holds; at the old 100 ms default a Codex-first pass ran only `manual, codex`, found 6 roots, and dropped a repository-local email whose repository only a later prober names (Track 106A). The version-upgrade normalization below may first mark the cache stale, retaining its old emails; incomplete discovery never persists the newly gathered union.
 
@@ -555,15 +552,11 @@ Git-walk cost is *monotone in cursor age*. Discovery cost and a zero-root walk a
 
 **Git-walk repository loss is visible.** `walk_git_projects` drops repositories into `skipped` with typed reasons (`budget_abort` / `timeout` / `no_commits` / `git_error` / `raised`). Never interpolate a skip reason into a degradation phrase: git stderr carries branch names and absolute paths onto a synced row. `no_commits` (`rc=128` + "does not have any commits yet") is benign — an empty `git init` directory returns it on every push forever. The session-walk budget flag is named `session_walk_exceeded_budget` so it cannot be mistaken for git-walk loss.
 
-The path-free `_GIT_WALK_DEGRADATION` phrase is `git walk dropped {n} repositories this push. Run mm recapture --dry-run to check current repository failures, then mm recapture 30d to recover the omitted commits`. It contains no `; ` separator. On an attended push whose git walk stopped on budget aborts with `walk_errors == 0` and `pending_left > 0` from `events.count_pending_repositories`, `_git_walk_degradation` returns `git capture catching up ({pending_left} left) — the next attended mm push continues it`; any walk error (`walk_errors > 0`), unknown/zero `pending_left`, or quiet `autopush` caller keeps `_GIT_WALK_DEGRADATION`. Status repeats the current-failures check before its `mm diag` link, and the aggregator's `git_budget` health note remedy in `skills/retro_fleet/aggregator.py` names the same `mm recapture --dry-run` and `mm recapture 30d` commands. Dry-run lists each skipped path via `safe_str` and its typed reason from the in-memory `walk_git_projects` result, labels `no_commits` benign, and links `GIT_WALK_FAILURES_URL` for non-benign skips (`write_push_event` strips `projects[].local_path` and `skipped[].path` via `events.wire_row` before writing to the synced log, and `recapture` estimates `row_bytes` from `wire_row`). The dry-run is a fresh scan on recapture's own walk budget, not evidence about an earlier push: a clean result cannot establish that the earlier capture was complete. Partial recapture gives a same-window retry for Git failures and narrower-window advice for budget aborts; mixed failures show both with separate counts.
-
-Track 124A's two-repository fixture reproduces the loop as budget aborts despite
-recapture advancing both cursors: each push still pays for `git log` per repository.
-The default cap clears that fixture; the cause on the owner's machines remains unverified.
+The path-free `_GIT_WALK_DEGRADATION` phrase is `git walk dropped {n} repositories this push. Run mm recapture --dry-run to check current repository failures, then mm recapture 30d to recover the omitted commits`. It contains no `; ` separator. All walk losses use this remedy, including a timed-out repository. Status repeats the current-failures check before its `mm diag` link, and the aggregator's `git_budget` health note remedy in `skills/retro_fleet/aggregator.py` names the same `mm recapture --dry-run` and `mm recapture 30d` commands. Dry-run lists each skipped path via `safe_str` and its typed reason from the in-memory `walk_git_projects` result, labels `no_commits` benign, and links `GIT_WALK_FAILURES_URL` for non-benign skips (`write_push_event` strips `projects[].local_path` and `skipped[].path` via `events.wire_row` before writing to the synced log, and `recapture` estimates `row_bytes` from `wire_row`). The dry-run is a fresh scan on recapture's own walk budget, not evidence about an earlier push: a clean result cannot establish that the earlier capture was complete. Partial recapture gives a same-window retry for Git failures and narrower-window advice for budget aborts; mixed failures show both with separate counts.
 
 **`mm recapture [WINDOW]`** explicitly recovers historical intervals beyond automatic retained catch-up and retries persistent failures. Shape: write git-snapshot rows (marked `origin: recapture`, no mm-push) first, then run the ordinary push path. Catch ``SnapshotError`` from that push the same way interactive ``mm push`` does: print that the recapture was written locally but not synced, then the four-part refusal, exit 1, no traceback. A push that succeeds but **holds** an mm-events file because it was still changing (Track 75A, docs/invariants/sync.md "Complete snapshots") also takes the written-locally-but-not-synced exit 1, with the fix `mm push` once the file settles: any held mm-events path blocks, with no intersection refinement, and a held user file does not: recapture prints the push's `Push: N file(s) held.` outcome line just before its `Recapture:` line in both modes, or ahead of a partial run's cause lines (paths with `-v`), because its inner push prints its own detail only with `-v`. Do **not** add a `recapture_requested` disjunct to the substantive-change gate (that re-opens the v0.12.2 phantom-change path). Do **not** route through `_run_events_backfill`. Window is `Nd`, default `30d` (= init backfill), min `1d`, max `90d`. Non-partial runs end with one `Recapture: ... .` outcome line on stdout after the push, history-scope notice and upgrade nudge; `--verbose` / `-v` prints the inner push's own progress and detail, then the window, repository, record-count and size breakdown, before it, and an `mm: notice: ... Run: mm retro-fleet <N>d` line precedes it when the oldest recovered commit falls outside a 7-day retro window. Partial recovery exits 4: stdout carries one line per cause (failed Git walks with their help link, walk budget aborts, discovery incomplete or in error, each naming its own retry), then stderr carries one `mm: error: Recapture incomplete: captured <N> commit record(s) from <walked> of <found> repositories for <since> → <until>.` line and a single final `Run: <command>` (`mm recapture --dry-run` after walk failures, `mm recapture <narrower window>` after a budget abort or incomplete discovery, otherwise `mm diag`). Neither the headline nor the fix is repeated, and no completion outcome line is printed. Zero roots writes nothing and exits 1. Retros window by the COMMIT's date, not by when mm captured it: `mm recapture 90d` produces zero visible change on a `mm retro-fleet 7d` card. `_coverage_floor_from_files` still uses the event filename date by design.
 
-**Recapture walks Git on its own budget (Track 97A).** `events.RECAPTURE_PER_REPO_TIMEOUT_MS` (30 s) and `events.RECAPTURE_WALK_BUDGET_MS` (120 s) are chosen floors, not measurements at the 90-day window. `_prepare_recapture` passes both, read at call time, for `mm recapture` and its `--dry-run`. `walk_git_projects(per_repo_timeout_ms=...)` hands that value to every repository verbatim: no `PER_REPO_TIMEOUT_FLOOR_MS`, no `PER_REPO_TIMEOUT_CAP_MS`, no division by the repository count (the budget formula falls below 30 s above 32 repositories). Autopush and init pass no override and keep their existing budget selection and the 2 s cap (`PER_REPO_TIMEOUT_CAP_MS`), while partitioned attended push extends its git walk budget and per-repo timeout cap by `E = max(0, attended_capture_cap_ms - capture_budget_ms)` (2 s when `attended_capture_cap_ms == capture_budget_ms`, 27 s under the 30 s default cap), pinned by `test_push_and_autopush_walk_budgets_and_cap_are_unchanged`; the push inside a real recapture is an ordinary attended push. Repository discovery runs on `events.RECAPTURE_DISCOVERY_BUDGET_MS` (30 s, Track 106A, read at call time) for `mm recapture`, its `--dry-run` and `mm refresh-identity`, so one run finishes a cold index that attended pushes spread over several. A dry run does not persist, so on a cold index it may spend up to 30 s and keep nothing. When discovery is still `partial` in the last recorded push, `mm status` words its recovery as `Finish repository discovery and recover this machine's last N days: mm recapture Nd`. If 30 s runs out, recapture's "Retry a narrower window" advice is wrong, because discovery is not windowed (declined scope, revisit if any run exhausts it). A repository that still outruns the budget is skipped as before: `timeout` when it alone ran past its 30 s, `budget_abort` when the walk ran past 120 s, with `Recapture incomplete` and exit 4 (preview: `Preview incomplete`, exit 0). The mm lock covers the walk and, for a real recapture, the subsequent row writes and ordinary push; `recapture` releases it in its `finally` block. While that lock is held, `mm push` refuses with the lock message and autopush records `lock-held`. Separately, interpreter shutdown joins any running worker after the lock is released: a `git log` started near the 120 s walk deadline can add about 30 s before process exit, plus its post-log work. This is not a 150 s bound on lock duration or total command time. The walk prints nothing while it runs.
+**Recapture walks Git on its own budget (Track 97A).** `events.RECAPTURE_PER_REPO_TIMEOUT_MS` (30 s) and `events.RECAPTURE_WALK_BUDGET_MS` (120 s) are chosen floors, not measurements at the 90-day window. `_prepare_recapture` passes both, read at call time, for `mm recapture` and its `--dry-run`. `walk_git_projects(per_repo_timeout_ms=...)` hands that value to every repository verbatim: no `PER_REPO_TIMEOUT_FLOOR_MS`, no `PER_REPO_TIMEOUT_CAP_MS`, no division by the repository count (the budget formula falls below 30 s above 32 repositories). Autopush and init pass no override and keep their existing budget selection and the 2 s cap (`PER_REPO_TIMEOUT_CAP_MS`). Attended push, including publication inside a real recapture, uses the same 30 s per-repository safety limit without a walk budget. Repository discovery runs on `events.RECAPTURE_DISCOVERY_BUDGET_MS` (30 s, Track 106A, read at call time) for `mm recapture`, its `--dry-run` and `mm refresh-identity`. A dry run does not persist, so on a cold index it may spend up to 30 s and keep nothing. When discovery is still `partial` in the last recorded push, `mm status` words its recovery as `Finish repository discovery and recover this machine's last N days: mm recapture Nd`. If 30 s runs out, recapture's "Retry a narrower window" advice is wrong, because discovery is not windowed (declined scope, revisit if any run exhausts it). A repository that still outruns the budget is skipped as before: `timeout` when it alone ran past its 30 s, `budget_abort` when the walk ran past 120 s, with `Recapture incomplete` and exit 4 (preview: `Preview incomplete`, exit 0). The mm lock covers the walk and, for a real recapture, the subsequent row writes and ordinary push; `recapture` releases it in its `finally` block. While that lock is held, `mm push` refuses with the lock message and autopush records `lock-held`. Separately, interpreter shutdown joins any running worker after the lock is released: a `git log` started near the 120 s walk deadline can add about 30 s before process exit, plus its post-log work. This is not a 150 s bound on lock duration or total command time. The walk prints nothing while it runs.
 
 ## Provider and tool root probers (Track 102A)
 
@@ -871,10 +864,8 @@ budget left after the tail reserve (`_MUSE_TAIL_RESERVE_S` plus
 skipped, and a deadline inside a check stops checking without failing the
 pass and sends that day to the back of the queue. With enough budget every
 frozen day is re-checked (about 400 ms for 90 days of ~100 logs, measured
-on a synthetic corpus); an attended push checks what its share of the
-sweep budget allows (500 ms when this was measured, 3000 ms since Track 101A)
-and the rest over later pushes, and an autopush checks
-what fits; a digest mismatch (a resumed, pruned, moved or new log)
+on a synthetic corpus). Attended push checks every frozen day.
+Autopush checks what fits. A digest mismatch (a resumed, pruned, moved or new log)
 unfreezes that day and re-reads it; (4) every day directory is listed but
 only live ones are read, so there is no calendar floor: a frozen day stays
 (a few hundred bytes) until its directory is gone, and a session resumed
@@ -936,13 +927,10 @@ warms. Warm every deadline-dropped warmable reader in reader order, including
 uninvoked readers. Pre-invoke sweep expiry declares every reader dropped and
 warms every warmable reader. The attended warm IS the retry (Track 63A):
 `warm_host_cache_inline(reader=name)` runs through `_capture_host_usage` on a
-singleton reader. Only an explicit legacy interactive budget, with neither
-`capture_budget_ms` nor `attended_capture_cap_ms`, uses `DEFAULT_READ_BUDGET_S`.
-Otherwise the deadline is the shared host-phase cap: three fifths of the
-effective attended scan cap (default 30,000 ms, or the capture budget when larger).
-Init backfill passes `scan_cap=False` and keeps three fifths of `capture_budget_ms`
-(default 5,000 ms; Track 101A moved the host share from half to three fifths).
-Retries hold reserves: the retry names are listed first, and under a phase
+singleton reader. Attended push uses the sentinel for each retry. Init backfill
+and background catch-up use their bounded host shares, except with only an
+explicit interactive setting. Bounded phases hold reserves for later retries.
+The retry names are listed first, and under a phase
 deadline the k-th of n retries gets `phase_deadline - reserve_s * (n - k)`, so a
 slow retry cannot spend the phase a later retry needs (the observed failure was
 Codex's retry spending it while Antigravity's got 50 ms). Legacy-only keeps a
@@ -1798,7 +1786,7 @@ movement that never happened.
 enabled reader's equal allowance (`allowance_s = deadline - initial_now`). Every
 reader gets its own `start_i + allowance_s` deadline. Its deadline is a
 cooperative wall-clock limit and readers can compete for CPU or disk bandwidth.
-Under an attended shared host phase, the phase deadline caps each reader's
+Under a bounded shared host phase, the phase deadline caps each reader's
 deadline and readers skip starting once that phase expires. Terminal progress
 uses the reader's actual start time when the display switches readers.
 Production multi-reader sweeps (`now is time.monotonic`)
@@ -1807,7 +1795,7 @@ uses an independent source tree and private `lockedjson` cache, with thread-safe
 depth-counted `host_usage._pause_gc()`, copied `contextvars` per worker,
 lock-guarded `events_tail.Degradations`, `BaseException` propagation, and
 canonical-order result merge. Synthetic-clock unit tests stay sequential unless
-they pass `concurrent=True`. Sequential attended warm retries inside
+they pass `concurrent=True`. Sequential bounded warm retries inside
 `_capture_host_snapshot` keep an internal `_WARM_RETRY_RESERVE_MS` (300 ms, capped
 at `host_budget_ms // (2 * readers)`) per later retry under the shared host
 phase. Each retry records its effective cutoff measured from the start of the
@@ -1834,14 +1822,10 @@ source: `[retro] host_usage_autopush_budget_ms` defaults to 1000 (100–5000; 75
 `host_usage_interactive_budget_ms` to 3000 (250–5000; 500 before Track 101A).
 Both reject bools,
 non-integers and out-of-range values; an explicit autopush budget cannot exceed the
-capture/legacy interactive ceilings (not the attended scan cap), and when
-`host_usage_autopush_budget_ms` is unset `resolve_host_read_budget` clamps the
-default to `min(HOST_USAGE_READ_BUDGET_AUTOPUSH_MS, ceiling)`. Capture defaults, tail, init and attended push all use this
-resolver. The independent 5-second warm remains a constant when only the legacy
-interactive key is configured. Setting either
-capture key selects the partition (see "One capture budget" above), retaining
-the legacy value as the sweep preference within its host share. With no keys,
-attended push uses the 30,000 ms scan cap and init keeps the 5,000 ms capture budget.
+capture/interactive ceilings. When `host_usage_autopush_budget_ms` is unset,
+`resolve_host_read_budget` clamps the default to
+`min(HOST_USAGE_READ_BUDGET_AUTOPUSH_MS, ceiling)`. The interactive setting
+applies to init and background catch-up. Attended push ignores both settings.
 Invalid config still stops ordinary sync.
 
 **Same-family day collisions still sum.** Historically Codex and OpenCode
@@ -1903,28 +1887,13 @@ instead. A missing, malformed, contended or
 skipped view, a cached newer release, or an exception reading the cached view on
 guarded callers keeps `mm update`. `partial` takes
 the generic retry sentence naming `mm push` and `mm diag`.
-`deadline` states that this push/init's read did not finish inside its budget.
-When `left = max(0, files_on_disk - files_cached)` is a positive integer — from
-`evidence` on `mm status` / `mm diag`, or from a best-effort
-`host_registry.reader_usage_diag(reader, count_logs=True)` lookup in
-`_capture_skip_phrase` for an attended, consented capture reader — the pure
-`_host_skip_phrase` formatter returns
-`<reader> usage catching up (<left> left) — content sync and git/session capture unaffected. The next attended mm push continues it; see <HOST_USAGE_CAPTURE_URL>.`
-(for Codex, `<left>` matches `mm diag`'s `host_usage.codex.pending`). When
-`<left>` is 0 or either count is unknown, or on a quiet non-evidence caller
-(`autopush` / `init`), the fallback branches apply: background failures name
-attended `mm push` warming; an attended caller whose warm allowance also
-expired gets that fact and an `mm diag` diagnostic; and when that line is not
-replaced by the unsupported-reader remedy above, status and diag with
-`left == 0` or unknown counts include the last allotted budget, last complete
-read and age, and cached/on-disk counts (unknown when unavailable). That remedy
-tells the owner to run `mm push` to refresh usage and warm cold readers, and names
-`[retro] attended_capture_cap_ms` (host capture and warm retries get three fifths
-of it, and it must be at least `capture_budget_ms`) when the last complete read is
-over what an attended push allows (without telling the owner to raise
-`host_usage_autopush_budget_ms`, because the 1,000 ms per-provider concurrent
-default covers ordinary warm reads). That deadline remedy links to
-`HOST_USAGE_CAPTURE_URL`, and on diag it does not send the user back to `mm diag`.
+For a deadline after an attended warm retry, report the reader failure and
+point to `mm diag`. Retain measured progress as evidence. On status and diag,
+`_host_skip_phrase` shows `<reader> usage catching up (<left> left)` when
+`left = max(0, files_on_disk - files_cached)` is positive. With unknown or zero
+remaining units, show the last allotted time, last complete read and age,
+and cached/on-disk counts. The remedy names `mm push` to finish reading
+and warm cold readers and links to `HOST_USAGE_CAPTURE_URL`.
 On status and plain-text diag, a ready capture with an unsupported reader
 replaces a non-permanent line, including a sibling deadline, with the
 no-release clause when the view is current, and otherwise with "A consented
@@ -2158,13 +2127,8 @@ proposed a blocker-only cache probe with no publication. The root-only blocker
 probe is unnecessary: every ready attended push captures, not just blocked ones.
 `/roadmap` must reconcile T3-B later; this Track does not edit its files.
 
-Budgets are cooperative, not hard timeouts. Content sync follows optional
-capture. Both readers can be cold. Lowering `host_usage_interactive_budget_ms`
-does not cap the separate warm allowance: only that legacy key, with neither
-`capture_budget_ms` nor `attended_capture_cap_ms`, keeps about five seconds of warm
-scanning per cold reader. Otherwise host sweep and warm share three fifths of the
-effective attended scan cap (default 30,000 ms, or the capture budget when larger).
-Init backfill keeps the capture-budget host share (default 5,000 ms total).
+Content sync follows optional host capture. Cold readers can take longer.
+The one-run rule above applies regardless of the init and catch-up settings.
 Autopush is still change-gated, never warms, and retains its own
 quiet error/lock behavior; it is not an equivalent attended no-capture command.
 
@@ -2252,9 +2216,9 @@ for other callers) carry
 the content-sync stop, an `mm: error:` line with exit 1, followed by its final
 `Run: <command>` line. A permanent format failure calls for
 upgrade unless the cached upgrade view is `current`, when the no-release clause
-above applies; a background deadline can use attended warming, while an exhausted
-attended warm allowance needs an honest diagnostic, not a promise to bypass its
-own budget. Include/exclude failures name the setting to change. Non-publication
+above applies. A background deadline can use attended warming. A failed
+warm retry directs the owner to diagnostics. Include/exclude failures name the
+setting to change. Non-publication
 requires proof: config exclusion wins before reading; an absent file in the
 accepted manifest is `file-absent`; matching accepted bytes without the row are
 `row-missing`. Only that last case calls for JSONL repair with a copy preserved
@@ -2556,8 +2520,8 @@ the owner accepted the narrower corpus-growth and learning-cost evidence. The
 fix is arithmetic and a reserve, not a reader change: a 3,000 ms attended
 default, host reads at three fifths of the capture budget, a reserve of up to
 300 ms held for each later attended reader (sweep and warm retries), and
-`mm status` naming `[retro] capture_budget_ms`. Track 124A now applies that host share
-and the attended remedy to `attended_capture_cap_ms`. At the time of Track 101A,
+`mm status` naming `[retro] capture_budget_ms`. Track 124A later applied that
+share to the former attended cap. At the time of Track 101A,
 autopush stayed at 250 ms with 50 ms grace (never warming) because the pre-memoization
 740 to 820 ms warm Codex read exceeded any small budget; after Track 105A's
 settled-aggregate memoization cut warm Codex reads to 266 ms over 7,536 rollouts
@@ -2705,13 +2669,9 @@ through partial cache commits.
 `warm_host_cache` is the attended-notice hook only.
 `_capture_host_snapshot` runs each retry inside a singleton
 `_capture_host_usage` call. That call prints
-`mm: reading <reader> usage (bounded by the capture budget)...` only when the
-retry reader starts, then calls `warm_host_cache_inline(reader=name)`. A retry
-whose deadline has already passed prints nothing. The deadline is at most three fifths
-of the effective attended scan cap (default 30,000 ms, or the capture budget when larger),
-less the reserve held for later retries. Init backfill keeps three fifths of
-`capture_budget_ms` (default 5,000 ms). Only an explicit legacy interactive budget,
-with neither capture key, keeps the 5-second warm deadline.
+`mm: reading <reader> usage...` only when the retry reader starts, then
+calls `warm_host_cache_inline(reader=name)`. An expired retry prints nothing.
+Only init and background catch-up budget this warm retry.
 The warm result merges through `_merge_warm_retry_capture(retried_names={name})`.
 There is no second bounded read: a completed warm contributes its totals,
 empty/partial state is preserved, `unsupported` replaces the first deadline,
@@ -4430,12 +4390,17 @@ never change.
   host warming request arrives during Step 1 and the first pass is
   unfinished. Final state writes retry briefly on contention and retain
   later retriggers for the next worker.
-- **Capture-only two-step execution.**
+- **Capture-only two-step execution.** The worker keeps its own
+  `CATCHUP_SCAN_CAP_MS` (30,000 ms) or `capture_budget_ms` if larger.
+  The partitioned tail gets two fifths of this total. Discovery, the 500 ms
+  git walk and the 2 s per-repository limit each add the difference between
+  this total and `capture_budget_ms`. The tail deadline still bounds the walks.
+  A standalone interactive setting retains the separate legacy budgets.
   - **Step 1 (under `L1`, outside `L2`):** warms cold or deadline-stopped
     private host caches (`_capture_host_snapshot` with
     `warm_host_cache=_warm_host_cache_with_notice`) and cold Claude
     `session-tokens.json` (`token_usage.warm_token_cache_inline`) using
-    attended budgets and per-reader/per-directory consent rechecks via
+    the worker's own budgets and per-reader/per-directory consent rechecks via
     `before_read`. Never touches `git-capture-cache.json` or `events/*.jsonl`.
   - **Step 2 (under `L1` -> `L2` with ~2 s bounded retry):** if `L2` stays
     contended, returns `result="deferred"` while keeping Step 1's warmed caches.
@@ -4443,7 +4408,7 @@ never change.
     `lockedjson.locked_json_snapshot(GIT_CAPTURE_CACHE_PATH)` and refuses any
     state outside `{"valid", "missing"}` with `result="failed"` and
     `detail="Git capture index unreadable; run mm diag"`, runs single-phase
-    attended capture (`origin=events.GIT_SNAPSHOT_ORIGIN_CATCHUP`, warm-only
+    bounded capture (`origin=events.GIT_SNAPSHOT_ORIGIN_CATCHUP`, warm-only
     token policy, the timed host set from Step 1, and `before_read` config checks).
     Step 2 uses counts from Step 1 when the configuration still matches.
     It retains valid saved counts for readers still at deadline if a fresh

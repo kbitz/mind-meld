@@ -1719,7 +1719,7 @@ def _host_read_budgets(config: dict | None) -> dict:
     }
     if config is not None:
         # Display-only: the resolver stashes the capture total for the next
-        # attended snapshot; a diag read must not plant or clear it.
+        # bounded snapshot. A diag read must not plant or clear it.
         with events_tail.preserve_pending_capture_budget():
             for name in ("autopush", "interactive"):
                 budgets[f"{name}_ms"], budgets[f"{name}_source"] = (
@@ -3238,6 +3238,7 @@ def diag(
             f"autopush {budgets['autopush_ms']} ms per provider ({budgets['autopush_source']}) · "
             f"interactive {budgets['interactive_ms']} ms ({budgets['interactive_source']}) · "
             f"capture {budgets['capture_ms']} ms ({budgets['capture_source']})"
+            " · interactive and capture apply to init and background catch-up only"
         )
     console.print("  host read budgets: " + safe_str(budget_line))
     console.print("  host read sweep estimate: " + safe_str(_host_read_sweep_line(state)))
