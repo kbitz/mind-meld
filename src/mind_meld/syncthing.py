@@ -1547,7 +1547,7 @@ def _existing_folder_result(
 
 
 class SyncthingWriter:
-    """Gated Syncthing REST writer limited to O2.2 and O2.3 operations."""
+    """Gated Syncthing REST writer limited to SPEC O4.1 and O4.4 operations."""
 
     def __init__(
         self,

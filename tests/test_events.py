@@ -1310,7 +1310,7 @@ class TestWalkSessionMetadata85A:
         }
 
     def test_successive_budget_walks_converge_within_three(self, tmp_path, monkeypatch):
-        """O7.2: budget-limited walks rotate, retain, and complete ≤3 walks."""
+        """O2: budget-limited walks rotate, retain, and complete ≤3 walks."""
         for name in ("-tmp-a", "-tmp-b", "-tmp-c"):
             _make_project(tmp_path, name, f"/tmp/{name}")
 

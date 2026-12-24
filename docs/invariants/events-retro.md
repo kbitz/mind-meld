@@ -184,7 +184,7 @@ become a cached empty cwd or advance the resume marker. Deferred changes pin
 fully indexed project inventory incomplete. Newly discovered roots inherit that
 window. Session-metadata indexing remains outside this Track.
 
-**One-run attended capture and session indexing (O7.2, O8.2).**
+**One-run attended capture and session indexing (O2.1, O2.5).**
 A real `mm push`, including an agent invocation, completes all pending capture
 without an overall scan budget. Every consented reader can finish the sweep
 and a cold reader's warm retry. Discovery, the git walk, token warm and the
@@ -4169,8 +4169,7 @@ the attended partial-pull exit 1 and outcome-last order described above.
 <a id="host-reader-adapter-contract"></a>
 ## Host reader adapter contract (Track 84A)
 
-Under [docs/SPEC.md](../SPEC.md) Constraints ("Core and extensions"), host-specific
-usage readers live in `src/mind_meld/hosts/<host>.py` (starting with
+Host-specific usage readers live in `src/mind_meld/hosts/<host>.py` (starting with
 `src/mind_meld/hosts/codex.py` in Track 84A), while `src/mind_meld/host_registry.py`
 owns the reader registry and dispatch (`HOST_READER_DIAGS`, `HostReaderDiag`,
 `reader_usage_diag`, `reader_cache_cold`, `warm_host_cache_inline`) and
@@ -4439,7 +4438,7 @@ never change.
   coverage intervals count identically to `init` and `recapture`. Timings are
   persisted under `pushtimings.PUSH_KINDS` kind `"catchup"` in
   `push-timings.json`.
-- **Status & diag (O8).** `capturecatchup.catchup_observation()` verifies
+- **Status & diag (O7).** `capturecatchup.catchup_observation()` verifies
   `state == "running"` against `is_catchup_running()` (with one recheck) and
   synthesizes `state="finished", result="failed", detail="worker interrupted"`
   if a worker died without finalizing. `mm status` suppresses manual `mm push`

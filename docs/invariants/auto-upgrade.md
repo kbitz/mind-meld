@@ -38,7 +38,7 @@ spinner before any installer display or nudge prints. A foreground install shows
 `mm: notice: automatic update to <new> did not complete (<reason>). Run: mm update`
 on stderr (`reason` sanitized with `safety.safe_terminal_str`) after a successful
 sync's outcome lines, and before a failed sync's
-failure lines so the sync's `Run:` line stays last (`docs/SPEC.md` O8.1). With
+failure lines so the sync's `Run:` line stays last (`docs/SPEC.md` O7.1). With
 output piped or `--verbose`, `display` is `None`: `--verbose` prints
 `mm: notice: updating …` then `mm: notice: updated …`, piped successful updates
 stay silent, and piped/`--verbose` failure, nudge and cancellation notices still
@@ -443,7 +443,7 @@ and `attempted_at` `2026-11-16T02:13:46Z`, `latest_version` `1.12.53` and
 developer then ran a plain attended `mm push` (no `mm update`) with the machine seven
 releases behind, not one (accepted by the developer as criterion 9's observation; no
 `mm --version` or `mm status` output was captured); the push completed first and the
-upgrade ran at its tail (`docs/SPEC.md` Constraints). After, `upgrade-state.json` had
+upgrade ran at its tail (`docs/SPEC.md` Accepted limitations). After, `upgrade-state.json` had
 `checked_at` and `attempted_at` `2026-11-17T03:21:30Z`, `latest_version` `1.12.60`,
 `install_attempt_at` `2026-11-17T03:21:30Z`, `install_attempt_version` `1.12.60`,
 `install_attempt_outcome` `null`, `install_failure_*` `null` and
