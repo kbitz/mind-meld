@@ -833,7 +833,7 @@ Mind Meld supports syncing multiple data sources beyond `~/.claude`. Each source
 
 Default generic sources (see `config.py:DEFAULT_SOURCES`):
 
-- **`gstack` / `gstack-extend` / `mm-events`** — structured activity and the fleet event log.
+- **`gstack` / `mm-events`** — structured activity and the fleet event log.
 - **`codex`** — `skills/`, `plugins/`, `AGENTS.md`. Not `config.toml` (credentials). Not `sessions/`.
 - **`agy`** — `skills/`, `rules/`, `AGENTS.md`, `GEMINI.md` under `~/.gemini/config`. Agent definitions, settings, hooks, credentials and conversation databases stay local. See [Host Interchangeability](#host-interchangeability).
 

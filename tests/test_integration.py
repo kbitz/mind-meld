@@ -1450,8 +1450,9 @@ class TestExcludePatterns5C:
         assert "projects/myapp/repo-mode.json" not in remote["sources"]["gstack"]["files"]
 
     def test_marker_skip_does_not_emit_tombstone(self, tmp_path, monkeypatch):
-        """A `.extend-root` skip must not generate deletion tombstones,
-        exactly as adding a glob must not."""
+        """A marker skip (`Local State`) appearing in a previously published
+        directory must not generate deletion tombstones, exactly as adding a
+        glob must not."""
         storage_dir = tmp_path / "storage"
         root = tmp_path / "codex"
         skill = root / "skills" / "new-skill"
@@ -1489,7 +1490,7 @@ class TestExcludePatterns5C:
         remote = load_manifest(decrypt(enc, PASSPHRASE, memory_kb=MEMORY_KB))
         assert "skills/new-skill/SKILL.md" in remote["sources"]["codex"]["files"]
 
-        (skill / ".extend-root").write_text("gstack-extend")
+        (skill / "Local State").write_text("{}")
         (root / "skills" / "keep" / "SKILL.md").write_text("hand-authored v2")
         assert runner.invoke(app, ["push"]).exit_code == 0
         enc = backend.get("manifests/dev-a/manifest.json.enc")
@@ -2155,23 +2156,6 @@ class TestFilterExcludedPathsHelper:
         assert "gstack:foo.md" in out["tombstones"]
         assert "gstack:foo.sync-conflict-19700101-000000-deadbeef.md" not in out["tombstones"]
 
-    def test_strips_extend_root_basename_even_with_empty_map(self):
-        m = {
-            "sources": {
-                "codex": {
-                    "files": {
-                        "skills/.extend-root": {"sha256": "a"},
-                        "skills/keep/SKILL.md": {"sha256": "b"},
-                    }
-                }
-            },
-            "tombstones": {},
-        }
-        out = core._filter_excluded_paths(m, {})
-        kept = out["sources"]["codex"]["files"]
-        assert "skills/keep/SKILL.md" in kept
-        assert "skills/.extend-root" not in kept
-
 
 class TestDisabledSourcesTombstoneSuppression:
     """v0.10.0 IRON RULE regression pins for [sync].disabled_sources.
@@ -2504,22 +2488,25 @@ class TestDisabledSourcesTombstoneSuppression:
         assert result.exit_code == 0, result.output
         assert blob_path.exists(), "GC filtered its own manifest and orphaned a disabled reference"
 
-    def test_retired_source_emits_no_tombstones_across_the_transition(self, tmp_path, monkeypatch):
-        """Track 37B: a prior manifest that still has sources.opencode must
-        not mint new opencode:* tombstones on the first post-retirement
-        push. The consumer-boundary filter keys on disabled_sources, so
-        the post-migration config writes that name even after the
-        [[sync.sources]] block is gone.
+    @pytest.mark.parametrize("retired_name", ["opencode", "gstack-extend"])
+    def test_retired_source_emits_no_tombstones_across_the_transition(
+        self, tmp_path, monkeypatch, retired_name
+    ):
+        """Track 37B: a prior manifest that still has a retired source's
+        section must not mint new tombstones for it on the first
+        post-retirement push. The consumer-boundary filter keys on
+        disabled_sources, so the post-migration config writes that name even
+        after the [[sync.sources]] block is gone.
 
         Failing this blocks ship.
         """
         storage_dir = tmp_path / "storage"
         claude_dir = tmp_path / ".claude"
-        opencode_dir = tmp_path / "opencode-root"
+        retired_dir = tmp_path / "retired-root"
         self._populate_claude(claude_dir)
-        skill = opencode_dir / "skills" / "my-skill"
+        skill = retired_dir / "skills" / "my-skill"
         skill.mkdir(parents=True)
-        (skill / "SKILL.md").write_text("hello from opencode")
+        (skill / "SKILL.md").write_text("hello from a retired source")
 
         backend = self._bootstrap(storage_dir)
         register_device(backend, "dev-a", "A")
@@ -2546,7 +2533,7 @@ class TestDisabledSourcesTombstoneSuppression:
 
         enc = backend.get("manifests/dev-a/manifest.json.enc")
         prior = load_manifest(decrypt(enc, PASSPHRASE, memory_kb=MEMORY_KB))
-        prior["sources"]["opencode"] = {
+        prior["sources"][retired_name] = {
             "files": {
                 "skills/my-skill/SKILL.md": {
                     "sha256": "fake-sha",
@@ -2556,9 +2543,10 @@ class TestDisabledSourcesTombstoneSuppression:
             }
         }
         # Non-vacuity guard: the seeded prior must actually contain the file.
-        assert "skills/my-skill/SKILL.md" in prior["sources"]["opencode"]["files"]
+        assert "skills/my-skill/SKILL.md" in prior["sources"][retired_name]["files"]
 
-        prior.setdefault("tombstones", {})["opencode:skills/gone/SKILL.md"] = {
+        seeded = f"{retired_name}:skills/gone/SKILL.md"
+        prior.setdefault("tombstones", {})[seeded] = {
             "deleted_at": datetime.now(timezone.utc).isoformat(),
             "device_id": "dev-a",
         }
@@ -2571,7 +2559,7 @@ class TestDisabledSourcesTombstoneSuppression:
         config["sync"]["sources"] = [
             {"name": "claude", "path": str(claude_dir), "type": "claude"},
         ]
-        config["sync"]["disabled_sources"] = ["opencode"]
+        config["sync"]["disabled_sources"] = [retired_name]
         save_config(config, config_path)
         (claude_dir / "projects" / "-Users-user-myapp" / "memory" / "user_role.md").write_text(
             "Data scientist after retirement"
@@ -2581,29 +2569,33 @@ class TestDisabledSourcesTombstoneSuppression:
 
         enc = backend.get("manifests/dev-a/manifest.json.enc")
         remote = load_manifest(decrypt(enc, PASSPHRASE, memory_kb=MEMORY_KB))
-        assert "opencode" not in remote.get("sources", {})
+        assert retired_name not in remote.get("sources", {})
         new_tombstones = [
             k
             for k in remote.get("tombstones", {})
-            if k.startswith("opencode:") and k != "opencode:skills/gone/SKILL.md"
+            if k.startswith(f"{retired_name}:") and k != seeded
         ]
         assert new_tombstones == [], (
-            f"Retiring opencode must not mint new tombstones; got {new_tombstones}"
+            f"Retiring {retired_name} must not mint new tombstones; got {new_tombstones}"
         )
-        assert "opencode:skills/gone/SKILL.md" in remote.get("tombstones", {})
+        assert seeded in remote.get("tombstones", {})
+        assert (skill / "SKILL.md").read_text() == "hello from a retired source"
 
-    @pytest.mark.parametrize("retired_name", ["opencode"])
+    @pytest.mark.parametrize("retired_name", ["opencode", "gstack-extend"])
     def test_legacy_peer_retired_section_is_ignored(self, tmp_path, monkeypatch, retired_name):
-        """Retired peer files stay out of pull, previews, diff and status."""
+        """Retired peer files stay out of pull, previews, diff and status.
+
+        The peer stands in for a machine still on a previous mm that keeps
+        publishing the retired section."""
         storage_dir = tmp_path / "storage"
         claude_a = tmp_path / "a" / ".claude"
-        opencode_a = tmp_path / "a" / "opencode-root"
+        opencode_a = tmp_path / "a" / "retired-root"
         claude_b = tmp_path / "b" / ".claude"
-        opencode_b = tmp_path / "b" / "opencode-root"
+        opencode_b = tmp_path / "b" / "retired-root"
         self._populate_claude(claude_a)
         skill_b = opencode_b / "skills" / "peer-skill"
         skill_b.mkdir(parents=True)
-        (skill_b / "SKILL.md").write_text("peer opencode file")
+        (skill_b / "SKILL.md").write_text("peer retired-source file")
         claude_b.mkdir(parents=True)
         opencode_a.mkdir(parents=True)
 
@@ -2619,7 +2611,7 @@ class TestDisabledSourcesTombstoneSuppression:
                 "sources": [
                     {"name": "claude", "path": str(claude_a), "type": "claude"},
                     {
-                        "name": "opencode",
+                        "name": retired_name,
                         "path": str(opencode_b),
                         "type": "generic",
                         "include_dirs": ["skills"],
@@ -2695,6 +2687,346 @@ class TestDisabledSourcesTombstoneSuppression:
         assert landed == [], f"Retired source must not pull peer content; got {landed}"
         claude_landed = list(claude_b.rglob("user_role.md"))
         assert claude_landed, "Non-retired claude content should still pull"
+        # The publishing peer's own files under the retired root stay put.
+        assert (skill_b / "SKILL.md").read_text() == "peer retired-source file"
+
+    # ── gstack-extend removal safety (work item wi-4a9d0624) ──────────────
+    #
+    # mm no longer supports gstack-extend; its name sits in
+    # config.RETIRED_SOURCE_NAMES. Peers learn of deletions only through
+    # tombstones minted by the publishing device, never from a path or a whole
+    # source being absent from a peer's complete snapshot. These pins show that
+    # removing support never deletes or moves a file under ~/.gstack-extend.
+
+    _RETIRED_HOST_FILES = {
+        "projects/myapp/notes.md": b"project notes\n",
+        "analytics/stage-runs/mac-a.jsonl": b'{"run": 1}\n',
+    }
+
+    @staticmethod
+    def _retired_host_block(root):
+        """The block a previous `mm init` wrote for the source."""
+        return {
+            "name": "gstack-extend",
+            "path": str(root),
+            "type": "generic",
+            "include_dirs": ["projects", "analytics/stage-runs"],
+            "include_patterns": ["projects/**", "analytics/stage-runs/*.jsonl"],
+            "include_files": [],
+            "exclude_patterns": [],
+        }
+
+    def _write_retired_host_tree(self, root):
+        for rel, data in self._RETIRED_HOST_FILES.items():
+            path = root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+
+    @staticmethod
+    def _tree(root):
+        if not root.exists():
+            return {}
+        return {
+            p.relative_to(root).as_posix(): p.read_bytes()
+            for p in sorted(root.rglob("*"))
+            if p.is_file()
+        }
+
+    def _republish_as_previous_mm(self, backend, device_id, root, *, tombstones=(), blobs=False):
+        """Rewrite ``device_id``'s manifest the way the previous mm published it:
+        with a ``gstack-extend`` section listing every file under ``root``,
+        plus any established ``gstack-extend:*`` tombstones."""
+        enc = backend.get(f"manifests/{device_id}/manifest.json.enc")
+        manifest = load_manifest(decrypt(enc, PASSPHRASE, memory_kb=MEMORY_KB))
+        files = {}
+        for rel, data in self._tree(root).items():
+            sha = hashlib.sha256(data).hexdigest()
+            files[rel] = {"sha256": sha, "mtime_ns": 1_000_000, "size": len(data)}
+            if blobs:
+                backend.put(
+                    storage_keys.blob_key(device_id, sha),
+                    encrypt(data, PASSPHRASE, memory_kb=MEMORY_KB),
+                )
+        assert files, "setup: the previous mm must have published files"
+        manifest["sources"]["gstack-extend"] = {"files": files}
+        for key, entry in dict(tombstones).items():
+            manifest.setdefault("tombstones", {})[key] = entry
+        backend.put(
+            f"manifests/{device_id}/manifest.json.enc",
+            encrypt(serialize_manifest(manifest), PASSPHRASE, memory_kb=MEMORY_KB),
+        )
+        return manifest
+
+    def _remote(self, backend, device_id="dev-a"):
+        enc = backend.get(f"manifests/{device_id}/manifest.json.enc")
+        return load_manifest(decrypt(enc, PASSPHRASE, memory_kb=MEMORY_KB))
+
+    @pytest.mark.parametrize("root_present", [True, False], ids=["root-kept", "root-deleted"])
+    @pytest.mark.parametrize("disabled", [False, True], ids=["enabled", "disabled"])
+    def test_push_with_stale_retired_host_block_deletes_nothing(
+        self, tmp_path, monkeypatch, disabled, root_present
+    ):
+        """Safety: config.toml still lists the retired gstack-extend block
+        (enabled or disabled) and this device's previous mm published the
+        source. `mm push` exits 0, drops the section from the new manifest
+        without minting a `gstack-extend:*` tombstone (an established one
+        carries forward), and leaves every file under the root byte-identical.
+        With the root deleted first, push still exits 0: no missing-root
+        refusal, because the retired section never reaches the omission proof.
+        """
+        storage_dir = tmp_path / "storage"
+        claude_dir = tmp_path / ".claude"
+        root = tmp_path / ".gstack-extend"
+        self._populate_claude(claude_dir)
+        self._write_retired_host_tree(root)
+
+        backend = self._bootstrap(storage_dir)
+        register_device(backend, "dev-a", "A")
+        config_path = tmp_path / "config_dev-a.toml"
+        config = {
+            "device": {"id": "dev-a", "name": "A"},
+            "storage": {"path": str(storage_dir)},
+            "sync": {
+                "max_file_size": 52_428_800,
+                "sources": [{"name": "claude", "path": str(claude_dir), "type": "claude"}],
+            },
+            "crypto": {"argon2_memory_kb": MEMORY_KB},
+        }
+        save_config(config, config_path)
+        self._activate(monkeypatch, config_path)
+        monkeypatch.setenv("MINDMELD_PASSPHRASE", PASSPHRASE)
+        assert runner.invoke(app, ["push"]).exit_code == 0
+
+        seeded = "gstack-extend:projects/myapp/gone.md"
+        prior = self._republish_as_previous_mm(
+            backend,
+            "dev-a",
+            root,
+            tombstones={
+                seeded: {
+                    "deleted_at": datetime.now(timezone.utc).isoformat(),
+                    "device_id": "dev-a",
+                }
+            },
+        )
+        cli_module.sidecar.write(prior)
+
+        config["sync"]["sources"].append(self._retired_host_block(root))
+        if disabled:
+            config["sync"]["disabled_sources"] = ["gstack-extend"]
+        save_config(config, config_path)
+        before_sync = tomllib.loads(config_path.read_text())["sync"]
+        if not root_present:
+            shutil.rmtree(root)
+        (claude_dir / "projects" / "-Users-user-myapp" / "memory" / "user_role.md").write_text(
+            "Data scientist after removal"
+        )
+
+        result = runner.invoke(app, ["push"])
+        assert result.exit_code == 0, result.output
+        assert "mm: error" not in result.output
+        # Non-interactive: warn and point at the cleanup, never rewrite the block.
+        assert "gstack-extend" in result.output
+        assert "Run: mm migrate-config" in result.output
+        after_sync = tomllib.loads(config_path.read_text())["sync"]
+        assert after_sync["sources"] == before_sync["sources"]
+        assert after_sync.get("disabled_sources") == before_sync.get("disabled_sources")
+
+        remote = self._remote(backend)
+        assert "gstack-extend" not in remote.get("sources", {})
+        tombstones = remote.get("tombstones", {})
+        new = [k for k in tombstones if k.startswith("gstack-extend:") and k != seeded]
+        assert new == [], f"removing support must not mint tombstones; got {new}"
+        assert seeded in tombstones
+        expected = self._RETIRED_HOST_FILES if root_present else {}
+        assert self._tree(root) == expected
+
+    def test_push_on_legacy_config_ignores_leftover_retired_host_root(self, tmp_path, monkeypatch):
+        """Safety: a legacy config with no [[sync.sources]] once auto-detected
+        ~/.gstack-extend. After removal the root is neither auto-detected nor
+        kept selected by `_retain_prior_default_sources`, so push exits 0 with
+        no new tombstones and the files stay."""
+        home = tmp_path / "home"
+        storage_dir = tmp_path / "storage"
+        claude_dir = home / ".claude"
+        root = home / ".gstack-extend"
+        self._populate_claude(claude_dir)
+        self._write_retired_host_tree(root)
+        monkeypatch.setattr(Path, "home", lambda: home)
+        monkeypatch.setenv("HOME", str(home))
+
+        backend = self._bootstrap(storage_dir)
+        register_device(backend, "dev-a", "A")
+        config_path = tmp_path / "config_dev-a.toml"
+        save_config(
+            {
+                "device": {"id": "dev-a", "name": "A"},
+                "storage": {"path": str(storage_dir)},
+                "sync": {"max_file_size": 52_428_800, "claude_dir": str(claude_dir)},
+                "crypto": {"argon2_memory_kb": MEMORY_KB},
+            },
+            config_path,
+        )
+        self._activate(monkeypatch, config_path)
+        monkeypatch.setenv("MINDMELD_PASSPHRASE", PASSPHRASE)
+        first = runner.invoke(app, ["push"])
+        assert first.exit_code == 0, first.output
+        assert "gstack-extend" not in self._remote(backend).get("sources", {})
+
+        prior = self._republish_as_previous_mm(backend, "dev-a", root)
+        cli_module.sidecar.write(prior)
+        (claude_dir / "projects" / "-Users-user-myapp" / "memory" / "user_role.md").write_text(
+            "Data scientist after removal"
+        )
+        result = runner.invoke(app, ["push"])
+        assert result.exit_code == 0, result.output
+        assert "mm: error" not in result.output
+
+        remote = self._remote(backend)
+        assert "gstack-extend" not in remote.get("sources", {})
+        assert [k for k in remote.get("tombstones", {}) if k.startswith("gstack-extend:")] == []
+        assert self._tree(root) == self._RETIRED_HOST_FILES
+
+    def test_pull_ignores_previous_mm_retired_host_tombstone(self, tmp_path, monkeypatch):
+        """Safety: a peer still on the previous mm publishes a gstack-extend
+        section and a hashed `gstack-extend:*` tombstone whose bytes match a
+        local file. This device's config still lists the block. `mm pull`
+        exits 0 and nothing under the local root is written, moved or
+        deleted."""
+        storage_dir = tmp_path / "storage"
+        claude_a = tmp_path / "a" / ".claude"
+        root_a = tmp_path / "a" / ".gstack-extend"
+        claude_b = tmp_path / "b" / ".claude"
+        root_b = tmp_path / "b" / ".gstack-extend"
+        self._populate_claude(claude_a)
+        self._write_retired_host_tree(root_a)
+        claude_b.mkdir(parents=True)
+        self._write_retired_host_tree(root_b)
+        doomed = "projects/myapp/notes.md"
+        (root_a / doomed).unlink()  # the peer deleted this file under the previous mm
+
+        backend = self._bootstrap(storage_dir)
+        register_device(backend, "dev-a", "A")
+        register_device(backend, "dev-b", "B")
+
+        def write_config(device_id, name, claude_dir, root):
+            path = tmp_path / f"config_{device_id}.toml"
+            save_config(
+                {
+                    "device": {"id": device_id, "name": name},
+                    "storage": {"path": str(storage_dir)},
+                    "sync": {
+                        "max_file_size": 52_428_800,
+                        "sources": [
+                            {"name": "claude", "path": str(claude_dir), "type": "claude"},
+                            self._retired_host_block(root),
+                        ],
+                    },
+                    "crypto": {"argon2_memory_kb": MEMORY_KB},
+                },
+                path,
+            )
+            return path
+
+        config_a = write_config("dev-a", "A", claude_a, root_a)
+        config_b = write_config("dev-b", "B", claude_b, root_b)
+        monkeypatch.setenv("MINDMELD_PASSPHRASE", PASSPHRASE)
+        self._activate(monkeypatch, config_a)
+        assert runner.invoke(app, ["push"]).exit_code == 0
+
+        doomed_bytes = self._RETIRED_HOST_FILES[doomed]
+        self._republish_as_previous_mm(
+            backend,
+            "dev-a",
+            root_a,
+            tombstones={
+                f"gstack-extend:{doomed}": {
+                    "deleted_at": datetime.now(timezone.utc).isoformat(),
+                    "device_id": "dev-a",
+                    "sha256": hashlib.sha256(doomed_bytes).hexdigest(),
+                }
+            },
+            blobs=True,
+        )
+
+        self._activate(monkeypatch, config_b)
+        before = self._tree(root_b)
+        result = runner.invoke(app, ["pull"])
+        assert result.exit_code == 0, result.output
+        assert "mm: error" not in result.output
+        assert self._tree(root_b) == before == self._RETIRED_HOST_FILES
+        assert list(claude_b.rglob("user_role.md")), "claude content should still pull"
+
+    def test_source_vanishing_from_peer_manifest_deletes_nothing(self, tmp_path, monkeypatch):
+        """How a source vanishing from a device's manifest is treated.
+
+        Manifests are complete snapshots, but a consumer applies only the
+        tombstones the publisher minted; it never infers a deletion because a
+        path or a whole source is missing from a peer's manifest. Here A
+        published source `keep`, B pulled it, and A's next manifest omits
+        `keep` without a tombstone. B's pull exits 0 and B keeps every file.
+
+        A peer still on the previous mm runs this same consumer path when an
+        upgraded device stops publishing gstack-extend: the section vanishes
+        with no tombstones, so that peer's ~/.gstack-extend files stay.
+        """
+        storage_dir = tmp_path / "storage"
+        keep_a = tmp_path / "a" / "keep"
+        keep_b = tmp_path / "b" / "keep"
+        (keep_a / "notes").mkdir(parents=True)
+        (keep_a / "notes" / "a.md").write_text("alpha\n")
+        (keep_a / "notes" / "b.md").write_text("beta\n")
+        keep_b.mkdir(parents=True)
+
+        backend = self._bootstrap(storage_dir)
+        register_device(backend, "dev-a", "A")
+        register_device(backend, "dev-b", "B")
+
+        def write_config(device_id, name, root):
+            path = tmp_path / f"config_{device_id}.toml"
+            save_config(
+                {
+                    "device": {"id": device_id, "name": name},
+                    "storage": {"path": str(storage_dir)},
+                    "sync": {
+                        "max_file_size": 52_428_800,
+                        "sources": [
+                            {
+                                "name": "keep",
+                                "path": str(root),
+                                "type": "generic",
+                                "include_dirs": ["notes"],
+                            }
+                        ],
+                    },
+                    "crypto": {"argon2_memory_kb": MEMORY_KB},
+                },
+                path,
+            )
+            return path
+
+        config_a = write_config("dev-a", "A", keep_a)
+        config_b = write_config("dev-b", "B", keep_b)
+        monkeypatch.setenv("MINDMELD_PASSPHRASE", PASSPHRASE)
+        self._activate(monkeypatch, config_a)
+        assert runner.invoke(app, ["push"]).exit_code == 0
+        self._activate(monkeypatch, config_b)
+        result = runner.invoke(app, ["pull"])
+        assert result.exit_code == 0, result.output
+        assert self._tree(keep_b) == {"notes/a.md": b"alpha\n", "notes/b.md": b"beta\n"}
+
+        # A's next complete snapshot omits the whole source, with no tombstone.
+        peer = self._remote(backend, "dev-a")
+        del peer["sources"]["keep"]
+        assert not any(k.startswith("keep:") for k in peer.get("tombstones", {}))
+        backend.put(
+            "manifests/dev-a/manifest.json.enc",
+            encrypt(serialize_manifest(peer), PASSPHRASE, memory_kb=MEMORY_KB),
+        )
+
+        result = runner.invoke(app, ["pull"])
+        assert result.exit_code == 0, result.output
+        assert self._tree(keep_b) == {"notes/a.md": b"alpha\n", "notes/b.md": b"beta\n"}
 
 
 class TestMigrateConfigCommand:
@@ -3009,15 +3341,16 @@ class TestMigrateConfigCommand:
         assert "projects/*/repo-mode.json" in gstack["exclude_patterns"]
         assert "config.yaml" in gstack["exclude_patterns"]  # v0.9.3
 
-    def _write_opencode_block_config(self, tmp_path):
+    def _write_opencode_block_config(self, tmp_path, name="opencode"):
         """gstack already has recommended excludes so the only pending
-        migration is the leftover opencode [[sync.sources]] block."""
+        migration is the leftover retired [[sync.sources]] block."""
         from mind_meld.config import DEFAULT_SOURCES
 
         gstack_default = next(s for s in DEFAULT_SOURCES if s["name"] == "gstack")
         config_path = tmp_path / "config.toml"
-        opencode_dir = tmp_path / "opencode-root"
-        opencode_dir.mkdir()
+        opencode_dir = tmp_path / "retired-root"
+        (opencode_dir / "skills" / "kept").mkdir(parents=True)
+        (opencode_dir / "skills" / "kept" / "SKILL.md").write_text("local file\n")
         gstack_dir = tmp_path / ".gstack"
         gstack_dir.mkdir()
         config = {
@@ -3035,7 +3368,7 @@ class TestMigrateConfigCommand:
                         "include_patterns": list(gstack_default["include_patterns"]),
                     },
                     {
-                        "name": "opencode",
+                        "name": name,
                         "path": str(opencode_dir),
                         "type": "generic",
                         "include_dirs": ["skills"],
@@ -3047,8 +3380,11 @@ class TestMigrateConfigCommand:
         save_config(config, config_path)
         return config_path
 
-    def test_migrate_config_removes_the_dead_opencode_source_block(self, tmp_path, monkeypatch):
-        config_path = self._write_opencode_block_config(tmp_path)
+    @pytest.mark.parametrize("name", ["opencode", "gstack-extend"])
+    def test_migrate_config_removes_the_dead_opencode_source_block(
+        self, tmp_path, monkeypatch, name
+    ):
+        config_path = self._write_opencode_block_config(tmp_path, name)
         monkeypatch.setattr("mind_meld.config.CONFIG_PATH", config_path)
         self._redirect_lock(monkeypatch, tmp_path)
 
@@ -3062,14 +3398,18 @@ class TestMigrateConfigCommand:
         with open(config_path, "rb") as f:
             on_disk = tomllib.load(f)
         names = [s["name"] for s in on_disk["sync"]["sources"]]
-        assert "opencode" not in names
+        assert name not in names
         assert "gstack" in names
-        assert "opencode" in on_disk["sync"]["disabled_sources"]
+        assert name in on_disk["sync"]["disabled_sources"]
+        # Removing the block never touches the files under its root.
+        kept = tmp_path / "retired-root" / "skills" / "kept" / "SKILL.md"
+        assert kept.read_text() == "local file\n"
 
+    @pytest.mark.parametrize("name", ["opencode", "gstack-extend"])
     def test_maybe_prompt_migration_non_tty_warns_without_writing(
-        self, tmp_path, monkeypatch, capsys
+        self, tmp_path, monkeypatch, capsys, name
     ):
-        config_path = self._write_opencode_block_config(tmp_path)
+        config_path = self._write_opencode_block_config(tmp_path, name)
         monkeypatch.setattr("mind_meld.config.CONFIG_PATH", config_path)
         self._redirect_lock(monkeypatch, tmp_path)
 
@@ -3086,12 +3426,14 @@ class TestMigrateConfigCommand:
         assert config_path.read_bytes() == before
         captured = capsys.readouterr()
         assert captured.out == ""
-        assert "retired" in captured.err.lower() or "opencode" in captured.err
+        assert "retired" in captured.err.lower()
+        assert name in captured.err
         assert captured.err.startswith("mm: warning: ")
         assert captured.err.endswith("Run: mm migrate-config\n")
 
-    def test_autopush_does_not_mutate_retired_opencode_block(self, tmp_path, monkeypatch):
-        config_path = self._write_opencode_block_config(tmp_path)
+    @pytest.mark.parametrize("name", ["opencode", "gstack-extend"])
+    def test_autopush_does_not_mutate_retired_opencode_block(self, tmp_path, monkeypatch, name):
+        config_path = self._write_opencode_block_config(tmp_path, name)
         monkeypatch.setattr("mind_meld.config.CONFIG_PATH", config_path)
         self._redirect_lock(monkeypatch, tmp_path)
         sidecar_dir = tmp_path / "sidecar"
@@ -3110,8 +3452,10 @@ class TestMigrateConfigCommand:
         with open(config_path, "rb") as f:
             on_disk = tomllib.load(f)
         names = [s["name"] for s in on_disk["sync"]["sources"]]
-        assert "opencode" in names
-        assert "opencode" not in (on_disk["sync"].get("disabled_sources") or [])
+        assert name in names
+        assert name not in (on_disk["sync"].get("disabled_sources") or [])
+        kept = tmp_path / "retired-root" / "skills" / "kept" / "SKILL.md"
+        assert kept.read_text() == "local file\n"
 
 
 class TestMmStatusMissingExcludesWarning:
@@ -4458,7 +4802,7 @@ class TestAutoCommands:
 
         # Inputs match TestInitFlow pattern: storage, device name, passphrase,
         # confirm passphrase, then source prompts (Y claude, all others n).
-        stdin = f"{storage}\nMac A\npw123\npw123\nY\nn\nn\nn\nn\nn\nn\nn\n"
+        stdin = f"{storage}\nMac A\npw123\npw123\nY\nn\nn\nn\nn\nn\nn\n"
         result = runner.invoke(app, ["init", "--new-fleet"], input=stdin)
         # Init should complete despite the keyring write failure.
         assert result.exit_code == 0, result.output
@@ -5187,7 +5531,7 @@ class TestInitFlow:
         # Inputs: storage path, device name, passphrase, confirm passphrase,
         # then per-source prompts (claude Y, all others n) — we
         # need at least one source enabled for init to succeed.
-        stdin = f"{storage}\nMac A\npw123\npw123\nY\nn\nn\nn\nn\nn\nn\nn\n"
+        stdin = f"{storage}\nMac A\npw123\npw123\nY\nn\nn\nn\nn\nn\nn\n"
         result = runner.invoke(app, ["init", "--new-fleet"], input=stdin)
         assert result.exit_code == 0, result.output
         assert "bootstrapped" in result.output
@@ -5210,7 +5554,7 @@ class TestInitFlow:
         storage = tmp_path / "icloud"
 
         # Decline claude, accept gstack, decline the other sources.
-        stdin = f"{storage}\nMac A\npw123\npw123\nn\nY\nn\nn\nn\nn\nn\nn\n"
+        stdin = f"{storage}\nMac A\npw123\npw123\nn\nY\nn\nn\nn\nn\nn\n"
         result = runner.invoke(app, ["init", "--new-fleet"], input=stdin)
         assert result.exit_code == 0, result.output
 
@@ -5227,13 +5571,13 @@ class TestInitFlow:
         assert "config.yaml" in gstack["exclude_patterns"]
 
     def test_first_device_both_sources_init(self, tmp_path, monkeypatch):
-        """Accept claude + gstack (decline gstack-extend) → final list has claude,
-        mm-events, gstack."""
+        """Accept claude + gstack, decline the other agents → final list has
+        claude, mm-events, gstack."""
 
         cfg_path = self._setup_monkeypatch(tmp_path, monkeypatch)
         storage = tmp_path / "icloud"
 
-        stdin = f"{storage}\nMac A\npw123\npw123\nY\nY\nn\nn\nn\nn\nn\nn\n"
+        stdin = f"{storage}\nMac A\npw123\npw123\nY\nY\nn\nn\nn\nn\nn\n"
         result = runner.invoke(app, ["init", "--new-fleet"], input=stdin)
         assert result.exit_code == 0, result.output
 
@@ -5276,7 +5620,7 @@ class TestInitFlow:
 
         # Second-device init: start-or-join, storage, device name, per-source
         # prompts (claude Y, all others n), then 1 passphrase prompt.
-        stdin = f"join\n{storage}\nMac B\nY\nn\nn\nn\nn\nn\nn\npw-shared\n"
+        stdin = f"join\n{storage}\nMac B\nY\nn\nn\nn\nn\nn\npw-shared\n"
         result = runner.invoke(app, ["init"], input=stdin)
         assert result.exit_code == 0, result.output
         assert "Verified passphrase against existing mm-crypto-init" in result.output
@@ -5319,13 +5663,13 @@ class TestInitReInitGuard:
         self._setup(tmp_path, monkeypatch)
         storage, _backend = self._populated(tmp_path)
         first = runner.invoke(
-            app, ["init"], input=f"join\n{storage}\nMac B\nY\nn\nn\nn\nn\nn\nn\npw-shared\n"
+            app, ["init"], input=f"join\n{storage}\nMac B\nY\nn\nn\nn\nn\nn\npw-shared\n"
         )
         assert first.exit_code == 0, first.output
 
         # Inputs: overwrite confirm, start-or-join, storage path, device name,
         # per-source, orphan-confirm y, passphrase.
-        stdin = f"y\njoin\n{storage}\nMac C\nY\nn\nn\nn\nn\nn\nn\ny\npw-shared\n"
+        stdin = f"y\njoin\n{storage}\nMac C\nY\nn\nn\nn\nn\nn\ny\npw-shared\n"
         result = runner.invoke(app, ["init"], input=stdin)
         assert result.exit_code == 0, result.output
         assert "orphaning existing device" in result.output
@@ -5347,7 +5691,7 @@ class TestInitReInitGuard:
         refused = runner.invoke(app, ["init", "--new-fleet"], input=f"{storage}\n")
         assert refused.exit_code == 1, refused.output
         stopped = runner.invoke(
-            app, ["init"], input=f"join\n{storage}\nMac B\nY\nn\nn\nn\nn\nn\nn\nn\n"
+            app, ["init"], input=f"join\n{storage}\nMac B\nY\nn\nn\nn\nn\nn\nn\n"
         )
         assert stopped.exit_code == 1, stopped.output
         assert "holds fleet files" in " ".join(stopped.output.split())
@@ -5466,7 +5810,7 @@ class TestInitJoinPull89A:
         result = runner.invoke(
             app,
             ["init", "--new-fleet"],
-            input=f"{storage}\nMac A\npw\npw\nY\nn\nn\nn\nn\nn\nn\nn\n",
+            input=f"{storage}\nMac A\npw\npw\nY\nn\nn\nn\nn\nn\nn\n",
         )
         assert result.exit_code == 0, result.output
         assert "as the root of a Syncthing folder" in " ".join(result.output.split())
@@ -5551,7 +5895,7 @@ class TestInitTerminalAndHelp89A:
         assert DEFAULT_STORAGE_PATH == "~/Sync/mind-meld"
         expected = tmp_path / "Sync" / "mind-meld"
         # Accepting the prompt default names the expanded path and creates nothing.
-        result = runner.invoke(app, ["init"], input="j\n\n\nY\nn\nn\nn\nn\nn\nn\nn\n")
+        result = runner.invoke(app, ["init"], input="j\n\n\nY\nn\nn\nn\nn\nn\nn\n")
         assert result.exit_code == 1, result.output
         assert str(expected).replace(" ", "") in "".join(result.output.split())
         assert not expected.exists()
@@ -11740,7 +12084,7 @@ class TestMmEventsOwnership59A:
         result = runner.invoke(
             app,
             ["init", "--new-fleet"],
-            input=f"{tmp_path / 'storage'}\nMac A\npw\npw\nY\nn\nn\nn\nn\nn\nn\nn\n",
+            input=f"{tmp_path / 'storage'}\nMac A\npw\npw\nY\nn\nn\nn\nn\nn\nn\n",
         )
         assert result.exit_code == 0, result.output
         assert calls == [True]
@@ -12065,7 +12409,7 @@ class TestNewerStorage66A:
         stdin = (
             f"{storage}\nMac A\npw\npw\n"
             if race
-            else f"join\n{storage}\nMac A\nY\nn\nn\nn\nn\nn\nn\nn\n"
+            else f"join\n{storage}\nMac A\nY\nn\nn\nn\nn\nn\nn\n"
         )
         result = runner.invoke(app, args, input=stdin)
         assert result.exit_code == 1, result.output
@@ -12528,7 +12872,7 @@ class TestCryptoInspection60A:
         result = runner.invoke(
             app,
             ["init"],
-            input=f"join\n{storage}\nMac A\nY\nn\nn\nn\nn\nn\nn\n{PASSPHRASE}\n",
+            input=f"join\n{storage}\nMac A\nY\nn\nn\nn\nn\nn\n{PASSPHRASE}\n",
         )
         assert result.exit_code == 1, result.output
         assert "nothing was published" in _preview_text(result)
@@ -13833,7 +14177,7 @@ def test_status_agrees_with_push_for_a_checkout_below_a_marker_dir(capture61):
     make_git_checkout(root / "proj" / "r" / "c")
     assert runner.invoke(app, ["push"]).exit_code == 0
     assert "proj/r/c/note.md" in _accepted(capture61)["sources"]["gstack"]["files"]
-    (root / "proj" / "r" / ".extend-root").write_text("generated")
+    (root / "proj" / "r" / "Local State").write_text("{}")
     status = runner.invoke(app, ["status", "--source", "gstack"])
     assert status.exit_code == 0, status.output
     block = status.stdout.split("Source 'gstack':", 1)[1].split("\n\n", 1)[0]

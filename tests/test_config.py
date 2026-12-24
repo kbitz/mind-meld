@@ -596,10 +596,10 @@ class TestDefaultSources:
         assert not fnmatch.fnmatch("skills/my-own-skill/SKILL.md", glob)
 
     def test_codex_entry_carries_every_generated_host_skill_glob(self):
-        """v0.12.51/37B: gstack-extend RENDERS these skills per host from one
-        shared source. The opencode consumer is gone; the codex entry must
-        still carry the full set so a glob added to the constant actually
-        takes effect.
+        """v0.12.51/37B: a now-retired renderer wrote these skills per host from
+        one shared source. Leftover copies can stay on disk, so the codex entry
+        must still carry the full set: dropping a glob would start publishing
+        those folders on the next push.
         """
         src = next(s for s in DEFAULT_SOURCES if s["name"] == "codex")
         patterns = src.get("exclude_patterns") or []
@@ -613,36 +613,27 @@ class TestDefaultSources:
         codex = next(s for s in DEFAULT_SOURCES if s["name"] == "codex")
         assert codex["exclude_patterns"] is not _GENERATED_HOST_SKILL_GLOBS
 
-    def test_gstack_extend_source_present(self):
-        assert any(s["name"] == "gstack-extend" and s["type"] == "generic" for s in DEFAULT_SOURCES)
+    def test_agy_entry_carries_every_generated_host_skill_glob(self):
+        """The agy entry splats the same leftover-render globs as codex, in its
+        own list object."""
+        agy = next(s for s in DEFAULT_SOURCES if s["name"] == "agy")
+        for glob in _GENERATED_HOST_SKILL_GLOBS:
+            assert glob in agy["exclude_patterns"], f"agy is missing {glob}"
+        assert agy["exclude_patterns"] is not _GENERATED_HOST_SKILL_GLOBS
 
-    def test_gstack_extend_syncs_projects_and_per_host_run_history(self):
-        """`projects/` is the per-project state slot, and `analytics/stage-runs/*.jsonl`
-        is gstack-extend's per-host run history; root bookkeeping and the rest
-        of `analytics/` (`stage-runs.jsonl`, `skill-usage.jsonl`, `workflow-metrics/`)
-        stay local."""
-        ext = next(s for s in DEFAULT_SOURCES if s["name"] == "gstack-extend")
-        assert ext["include_dirs"] == ["projects", "analytics/stage-runs"]
-        assert ext["include_files"] == []
-        assert ext["include_patterns"] == ["projects/**", "analytics/stage-runs/*.jsonl"]
-        assert ext["exclude_patterns"] == []
-
-    def test_gstack_extend_include_patterns_are_not_aliased(self):
-        from mind_meld.config import _GSTACK_EXTEND_INCLUDE_PATTERNS, get_default_source
-
-        ext = next(s for s in DEFAULT_SOURCES if s["name"] == "gstack-extend")
-        assert ext["include_patterns"] is not _GSTACK_EXTEND_INCLUDE_PATTERNS
-        copied = get_default_source("gstack-extend")
-        assert copied is not None
-        assert copied["include_patterns"] is not ext["include_patterns"]
-        assert copied["include_dirs"] is not ext["include_dirs"]
-
-    def test_retired_default_include_dirs_pins_old_gstack_extend_default(self):
-        from mind_meld.config import RETIRED_DEFAULT_INCLUDE_DIRS
-
-        assert RETIRED_DEFAULT_INCLUDE_DIRS == {
-            "gstack-extend": (frozenset({"projects"}),),
-        }
+    def test_default_source_names_are_pinned(self):
+        """The shipped host set, in prompt order. A retired source never comes
+        back as a default."""
+        assert [s["name"] for s in DEFAULT_SOURCES] == [
+            "claude",
+            "mm-events",
+            "gstack",
+            "codex",
+            "grok",
+            "muse",
+            "agy",
+        ]
+        assert not RETIRED_SOURCE_NAMES & {s["name"] for s in DEFAULT_SOURCES}
 
     def test_codex_source_syncs_only_durable_customization(self):
         codex = next(s for s in DEFAULT_SOURCES if s["name"] == "codex")
@@ -840,8 +831,8 @@ class TestDefaultSources:
         assert grok == {"name": "grok", "path": DEFAULT_GROK_DIR, "type": "grok"}
         assert DEFAULT_GROK_DIR == "~/.grok"
 
-    def test_retired_source_names_pins_opencode_only(self):
-        assert RETIRED_SOURCE_NAMES == frozenset({"opencode"})
+    def test_retired_source_names_pins_both_retired_hosts(self):
+        assert RETIRED_SOURCE_NAMES == frozenset({"opencode", "gstack-extend"})
 
     def test_opt_in_source_names_and_legacy_non_explicit_filter(self, tmp_path, monkeypatch):
         monkeypatch.setattr(Path, "home", lambda: tmp_path)
@@ -1179,47 +1170,62 @@ class TestGetSources:
         assert "claude" in names
         assert "gstack" in names
 
-    def test_no_auto_detect_gstack_extend_with_explicit_sources(self, tmp_path, monkeypatch):
-        """When explicit sync.sources are defined, gstack-extend auto-detection must NOT fire."""
+    @pytest.mark.parametrize("legacy_key", ["claude_dir", "bare"])
+    def test_leftover_retired_host_root_is_not_auto_detected(
+        self, tmp_path, monkeypatch, legacy_key
+    ):
+        """mm no longer supports gstack-extend: a legacy (non-explicit) config
+        never selects a leftover ~/.gstack-extend, and the files stay on disk."""
         claude_dir = tmp_path / ".claude"
         claude_dir.mkdir()
-        gstack_extend_dir = tmp_path / ".gstack-extend"
-        gstack_extend_dir.mkdir()
-
-        monkeypatch.setattr(Path, "home", lambda: tmp_path)
-
-        config = self._base_config(tmp_path)
-        config["sync"] = {
-            "max_file_size": 52_428_800,
-            "sources": [
-                {"name": "claude", "path": str(claude_dir), "type": "claude"},
-            ],
-        }
-        sources = get_sources(config)
-        names = [s["name"] for s in sources]
-        assert "gstack-extend" not in names
-
-    def test_auto_detects_gstack_extend_with_claude_dir_fallback(self, tmp_path, monkeypatch):
-        """When using claude_dir fallback and ~/.gstack-extend exists, it gets auto-detected."""
-        claude_dir = tmp_path / ".claude"
-        claude_dir.mkdir()
-        ext_dir = tmp_path / ".gstack-extend"
-        ext_dir.mkdir()
-        # walk_generic_source tolerates a missing projects/ subdir, but the
-        # source-path-existence filter requires the base path itself to exist.
+        note = tmp_path / ".gstack-extend" / "projects" / "demo" / "note.md"
+        note.parent.mkdir(parents=True)
+        note.write_text("keep me\n")
 
         monkeypatch.setattr(Path, "home", lambda: tmp_path)
         monkeypatch.setenv("HOME", str(tmp_path))
 
         config = self._base_config(tmp_path)
-        config["sync"] = {
-            "claude_dir": str(claude_dir),
-            "max_file_size": 52_428_800,
-        }
-        sources = get_sources(config)
-        names = [s["name"] for s in sources]
+        config["sync"] = {"max_file_size": 52_428_800}
+        if legacy_key == "claude_dir":
+            config["sync"]["claude_dir"] = str(claude_dir)
+        names = [s["name"] for s in get_sources(config)]
         assert "claude" in names
-        assert "gstack-extend" in names
+        assert "gstack-extend" not in names
+        assert note.read_text() == "keep me\n"
+
+    @pytest.mark.parametrize("disabled", [False, True])
+    def test_explicit_retired_host_block_is_ignored(self, tmp_path, disabled):
+        """An `mm init`-written block (enabled or disabled) loads cleanly and is
+        never selected, so nothing under its root is walked."""
+        root = tmp_path / ".gstack-extend"
+        (root / "projects").mkdir(parents=True)
+        claude_dir = tmp_path / ".claude"
+        claude_dir.mkdir()
+        config = self._base_config(tmp_path)
+        config["sync"] = {
+            "max_file_size": 52_428_800,
+            "sources": [
+                {"name": "claude", "path": str(claude_dir), "type": "claude"},
+                {
+                    "name": "gstack-extend",
+                    "path": str(root),
+                    "type": "generic",
+                    "include_dirs": ["projects", "analytics/stage-runs"],
+                    "include_patterns": ["projects/**", "analytics/stage-runs/*.jsonl"],
+                    "include_files": [],
+                    "exclude_patterns": [],
+                },
+            ],
+            "disabled_sources": ["gstack-extend"] if disabled else [],
+        }
+        path = tmp_path / "config.toml"
+        save_config(config, path)
+        loaded = load_config(path)
+        names = [s["name"] for s in get_sources(loaded)]
+        assert names == ["claude"]
+        resolution = resolve_sources(loaded)
+        assert "gstack-extend" not in {s["name"] for s in resolution.selected}
 
     def test_auto_detects_codex_and_opencode_with_claude_dir_fallback(self, tmp_path, monkeypatch):
         claude_dir = tmp_path / ".claude"
@@ -1241,7 +1247,7 @@ class TestGetSources:
         assert "codex" in names
         assert "opencode" not in names
 
-    @pytest.mark.parametrize("name", ["opencode"])
+    @pytest.mark.parametrize("name", sorted(RETIRED_SOURCE_NAMES))
     def test_retired_sources_bypass_type_and_field_validation(self, name):
         """Retired source blocks from un-migrated configs validate cleanly."""
         _validate_sources(
@@ -1288,7 +1294,7 @@ class TestGetSources:
                 "entry in config.toml, then re-run 'mm status'." in msg
             )
 
-    @pytest.mark.parametrize("name", ["opencode"])
+    @pytest.mark.parametrize("name", sorted(RETIRED_SOURCE_NAMES))
     def test_configured_sources_drops_retired_sources(self, name):
         """_configured_sources silently drops retired sources."""
         config = {

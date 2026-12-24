@@ -4369,8 +4369,8 @@ def _pull_core(
             config, pull_sources, nested_roots=nested_roots
         )
         include_map = core._build_include_map(config, pull_sources)
-        # Always run: conflict-shaped names and `.extend-root` are stripped even
-        # when no source declares exclude_patterns (claude-only installs).
+        # Always run: conflict-shaped names are stripped even when no source
+        # declares exclude_patterns (claude-only installs).
         filtered_cache: dict[str, dict | None] = {}
         for did, m in manifest_cache.items():
             if m is None:

@@ -3830,10 +3830,11 @@ def migrate_config(
     Compares each user-configured source against the matching DEFAULT_SOURCES
     entry and proposes adding any missing recommended exclude globs, plus a
     recommended `include_patterns` allowlist when the key is absent or still
-    holds a previous default list. Also removes a leftover ``opencode`` source
-    block and records its name in ``disabled_sources`` (that source has stopped
-    syncing); a ``grok`` block is kept because Grok Build is a supported source
-    again. Idempotent — re-running on a fully-migrated
+    holds a previous default list. Also removes a leftover block for a retired
+    source (such as ``opencode``) and records its name in ``disabled_sources``
+    (that source has stopped syncing; its local files stay); a ``grok`` block is
+    kept because Grok Build is a supported source again. Idempotent — re-running
+    on a fully-migrated
     config exits with "already up to date".
 
     Acquires the mm lockfile so a concurrent push/pull can't read a half-

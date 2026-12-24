@@ -250,7 +250,6 @@ def _pytest_refused_roots(
             ".codex",
             ".grok",
             ".gstack",
-            ".gstack-extend",
             ".local/share/muse",
             ".gemini/config",
             ".gemini/antigravity-cli",

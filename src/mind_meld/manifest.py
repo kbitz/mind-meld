@@ -72,9 +72,6 @@ _DIGITS_8 = "[0-9]" * 8
 _DIGITS_6 = "[0-9]" * 6
 CONFLICT_PATTERN = f"*{CONFLICT_INFIX}{_DIGITS_8}-{_DIGITS_6}-*"
 CONFLICT_PATTERN_V0 = f"*{CONFLICT_INFIX}{CONFLICT_V0_PREFIX}{_DIGITS_8}-{_DIGITS_6}-*"
-# gstack-extend drops this file in every directory it renders. The walker
-# skips the containing directory; see marker_skip_globs.
-MARKER_SKIP_NAME = ".extend-root"
 # Track 91A: a random token mm keeps in each scan root. A root that was removed
 # and recreated, or restored from backup, has a different token, so a push never
 # reads the files it cannot see as deleted. Never a sync file.
@@ -83,8 +80,8 @@ _ANCHOR_RE = re.compile(r"[0-9a-f]{32}\n?\Z")
 # Chromium and Electron write this file at the root of every user-data
 # directory, and the directory's name varies (`chrome-profile`,
 # `signed-profile`, `.dev/user-data`), so detection is by marker, never by
-# folder name. The containing directory is skipped like an `.extend-root`
-# one, minus the include-root exemption; see marker_skip_globs.
+# folder name. The walker skips the containing directory; see
+# marker_skip_globs.
 BROWSER_PROFILE_MARKER = "Local State"
 NESTED_REPO_SKIP_REASON = "nested git repository"
 # Track 90A: a project folder whose name starts with "@" is a wire name, never a
@@ -416,7 +413,6 @@ EXCLUDED = [
     "__pycache__/",
     "*.pyc",
     ".mind-meld-log.md",
-    MARKER_SKIP_NAME,  # gstack-extend render marker; never a sync file
     ANCHOR_NAME,  # per-scan-root generation token; local state
 ]
 
@@ -445,13 +441,11 @@ GROK_MEMORY_ROOT = "memory-v2"
 #
 # Deliberately does NOT mirror v0.12.51's additions to the Codex/OpenCode
 # entries (`skills/.system/*` and `config._GENERATED_HOST_SKILL_GLOBS`).
-# Verified 2026-09-01 against the live `~/.grok`: no `skills/.system`, no
-# `.extend-root` marker anywhere in the tree, and none of the five
-# gstack-extend-rendered skill names present. gstack-extend's
-# `setup --host auto` renders into Claude, Codex and OpenCode only, and the
-# Codex system payload is Codex's own. The asymmetry is a measured absence,
-# not an oversight — if gstack-extend ever grows a Grok target, add the
-# globs here at the same time.
+# Verified 2026-09-01 against the live `~/.grok`: no `skills/.system` and
+# none of the five rendered skill names present. The retired per-host
+# renderer behind those globs wrote into Claude, Codex and OpenCode only, and
+# the Codex system payload is Codex's own. The asymmetry is a measured
+# absence, not an oversight.
 GROK_EXCLUDE_PATTERNS = [
     "skills/gstack-*",
     "skills/log-work/*",
@@ -910,9 +904,8 @@ def marker_skip_globs(
 ) -> list[str]:
     """Return relative-dir prefixes for directories that contain a skip marker.
 
-    Two markers: gstack-extend drops ``.extend-root`` in every directory it
-    renders, and Chromium or Electron write ``Local State`` at the root of a
-    browser user-data directory (``BROWSER_PROFILE_MARKER``).
+    The marker is ``Local State``, which Chromium or Electron write at the
+    root of a browser user-data directory (``BROWSER_PROFILE_MARKER``).
     ``exclude_patterns`` cannot express "skip the directory CONTAINING this
     file," so the walker and the consumer-boundary filter both call this
     helper. Results are PATH PREFIXES, not fnmatch globs — interpolating
@@ -920,17 +913,15 @@ def marker_skip_globs(
     path exclude unrelated files. A marker skip must not generate deletion
     tombstones, exactly as adding a glob must not.
 
-    Only ``.extend-root`` has an include-root exemption. A ``Local State``
-    on an include root returns that include as its prefix: it is a live
-    profile, not a misplaced render marker, and holds nothing worth keeping.
+    A ``Local State`` on an include root returns that include as its prefix:
+    it is a live profile and holds nothing worth keeping.
 
     Permissive mode is best-effort: any OSError on a scan dir is skipped.
     Strict publishing raises SnapshotError instead. Symlinked scan dirs
     and symlink markers are ignored (same as the walker). Generic sources
     only. Each selected include directory and include file also checks its
     parent directories, up to and including the source root, for a regular
-    non-symlink ``Local State``. That lookup does not apply to
-    ``.extend-root``. An empty include list returns ``[]``.
+    non-symlink ``Local State``. An empty include list returns ``[]``.
     """
     include_dirs: list[str] = source_config.get("include_dirs") or []
     include_files: list[str] = source_config.get("include_files") or []
@@ -1063,17 +1054,7 @@ def marker_skip_globs(
                         )
                     ) from e
                 continue
-            # A marker sitting ON the include-dir root would prefix the
-            # entire source tree (`skills/.extend-root` → skip `skills/`).
-            # gstack-extend drops the marker in each rendered child dir.
-            #
-            # Compare paths, not the raw include spelling: trailing slashes,
-            # `./skills` and a resolved absolute include keep this exemption.
-            #
-            # `Local State` has no such exemption: an include that is itself
-            # a browser profile is skipped whole.
-            if marker.name == MARKER_SKIP_NAME and marker.parent == scan_dir:
-                continue
+            # An include that is itself a browser profile is skipped whole.
             if rel_dir == ".":
                 return ["."]
             if rel_dir not in seen:
@@ -1089,7 +1070,7 @@ def _collect_marker_files(
     source_name: str | None,
     strict: bool,
 ) -> list[Path]:
-    """Find ``.extend-root`` and ``Local State`` markers under ``scan_dir``.
+    """Find ``Local State`` markers under ``scan_dir``.
 
     Never follows links. A directory holding a regular ``Local State`` is
     marked and returned from at once, even at the include root, without
@@ -1174,23 +1155,13 @@ def _collect_marker_files(
                 return
             break
         child_dirs: list[Path] = []
-        marked = False
         for entry in entries:
             st = stat_entry(entry)
             if st is None:
                 continue
-            child = Path(entry.path)
-            if stat.S_ISLNK(st.st_mode):
-                continue
-            if stat.S_ISREG(st.st_mode) and entry.name == MARKER_SKIP_NAME:
-                found.append(child)
-                marked = True
-            elif stat.S_ISDIR(st.st_mode):
-                child_dirs.append(child)
-        # Include-root exemption: a marker on scan_dir itself must not
-        # skip walking children. Nested marked dirs are fully pruned.
-        if marked and discovered:
-            return
+            # lstat never reports a link as a directory, so links stay unwalked.
+            if stat.S_ISDIR(st.st_mode):
+                child_dirs.append(Path(entry.path))
         for child_dir in child_dirs:
             walk(child_dir, discovered=True)
 
@@ -3229,8 +3200,8 @@ def walk_generic_source(
             include_files: List of filenames to check at root level
             exclude_patterns: Optional fnmatch globs evaluated against the
                 relative path; matches are silently skipped. Directories
-                containing `.extend-root` or a browser profile's
-                `Local State` are also skipped (see `marker_skip_globs`);
+                containing a browser profile's `Local State` are also
+                skipped (see `marker_skip_globs`);
                 that skip is a path-prefix match so it does not generate
                 deletion tombstones.
             include_patterns: Optional segment-aware allowlist (see
@@ -3272,7 +3243,7 @@ def walk_generic_source(
     include_files: list[str] = source_config.get("include_files", [])
     include_patterns: list[str] = list(source_config.get("include_patterns") or [])
     exclude_patterns: list[str] = list(source_config.get("exclude_patterns") or [])
-    # Marker-aware skip: directories containing `.extend-root` or `Local State`
+    # Marker-aware skip: directories containing `Local State`
     # drop out of the local manifest the same way a glob would, but as PATH PREFIXES
     # not fnmatch globs. `_build_exclude_map` threads the same prefixes
     # for tombstone suppression. Do NOT skip this — a walker-only skip

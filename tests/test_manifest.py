@@ -18,7 +18,6 @@ from mind_meld.manifest import (
     ANCHOR_NAME,
     BROWSER_PROFILE_MARKER,
     CONFLICT_PATTERN,
-    MARKER_SKIP_NAME,
     TOMBSTONE_TTL_DAYS,
     SourceHolds,
     _canonical_for_conflict,
@@ -69,9 +68,6 @@ class TestIsExcluded:
 
     def test_excludes_git(self):
         assert _is_excluded("projects/-foo/.git/HEAD")
-
-    def test_excludes_extend_root_marker(self):
-        assert _is_excluded("skills/roadmap/.extend-root")
 
     def test_excludes_ds_store(self):
         assert _is_excluded("projects/-foo/.DS_Store")
@@ -416,7 +412,7 @@ class TestNestedRepositories:
         generated = tmp_path / "skills" / "generated"
         private = generated / "private"
         private.mkdir(parents=True)
-        (generated / ".extend-root").write_text("generated")
+        (generated / BROWSER_PROFILE_MARKER).write_text("{}")
         original = os.scandir
 
         def guard(path):
@@ -727,20 +723,18 @@ class TestNestedRepositories:
         assert nested_repo_skip_prefixes(cfg, strict=strict) == []
         assert nested_repo_roots_for_paths(cfg, [f"{parent}/checkout/x.md"]) == []
 
-    def test_gstack_extend_stage_runs_syncs_below_empty_analytics_git_and_freezes_when_head_exists(
+    def test_nested_include_syncs_below_empty_parent_git_and_freezes_when_head_exists(
         self, tmp_path
     ):
-        from mind_meld.config import _GSTACK_EXTEND_INCLUDE_PATTERNS
-
         (tmp_path / "analytics" / ".git").mkdir(parents=True)
         (tmp_path / "analytics" / "stage-runs").mkdir(parents=True)
         (tmp_path / "analytics" / "stage-runs" / "mac-a.jsonl").write_text('{"run":1}\n')
         cfg = {
-            "name": "gstack-extend",
+            "name": "notes",
             "type": "generic",
             "path": str(tmp_path),
             "include_dirs": ["projects", "analytics/stage-runs"],
-            "include_patterns": list(_GSTACK_EXTEND_INCLUDE_PATTERNS),
+            "include_patterns": ["projects/**", "analytics/stage-runs/*.jsonl"],
         }
         skipped = []
         _, files = walk_source(cfg, on_skip=lambda *item: skipped.append(item), strict=True)
@@ -1545,7 +1539,8 @@ class TestParseConflictCreatedAt:
 
 
 class TestMarkerSkipGlobs:
-    """Track 47A: directories containing `.extend-root` drop out of sync."""
+    """Track 47A machinery: directories containing a skip marker (`Local State`)
+    drop out of sync as path prefixes."""
 
     def test_permissive_marker_scan_skips_unreadable_sibling(self, tmp_path, monkeypatch):
         import mind_meld.manifest as m
@@ -1553,7 +1548,7 @@ class TestMarkerSkipGlobs:
         base = tmp_path / "codex"
         marked = base / "skills" / "new-skill"
         marked.mkdir(parents=True)
-        (marked / MARKER_SKIP_NAME).write_text("gstack-extend")
+        (marked / BROWSER_PROFILE_MARKER).write_text("{}")
         bad = base / "skills" / "blocked"
         bad.mkdir()
         real_scandir = os.scandir
@@ -1572,36 +1567,11 @@ class TestMarkerSkipGlobs:
         }
         assert marker_skip_globs(cfg) == ["skills/new-skill"]
 
-    def test_marked_dir_children_are_not_enumerated(self, tmp_path, monkeypatch):
-        import mind_meld.manifest as m
-
-        base = tmp_path / "codex"
-        marked = base / "skills" / "new-skill"
-        private = marked / "private"
-        private.mkdir(parents=True)
-        (marked / MARKER_SKIP_NAME).write_text("gstack-extend")
-        scanned = []
-        real_scandir = os.scandir
-
-        def tracking(path):
-            scanned.append(Path(path))
-            return real_scandir(path)
-
-        monkeypatch.setattr(m.os, "scandir", tracking)
-        cfg = {
-            "name": "codex",
-            "path": str(base),
-            "type": "generic",
-            "include_dirs": ["skills"],
-        }
-        assert marker_skip_globs(cfg, strict=True) == ["skills/new-skill"]
-        assert private not in scanned
-
     def test_walker_skips_marked_dir_keeps_unmarked(self, tmp_path: Path):
         base = tmp_path / "codex"
         marked = base / "skills" / "new-skill"
         marked.mkdir(parents=True)
-        (marked / MARKER_SKIP_NAME).write_text("gstack-extend")
+        (marked / BROWSER_PROFILE_MARKER).write_text("{}")
         (marked / "SKILL.md").write_text("generated")
         unmarked = base / "skills" / "my-own"
         unmarked.mkdir(parents=True)
@@ -1616,38 +1586,25 @@ class TestMarkerSkipGlobs:
         paths = set(walk_generic_source(cfg).keys())
         assert "skills/my-own/SKILL.md" in paths
         assert "skills/new-skill/SKILL.md" not in paths
-        assert "skills/new-skill/.extend-root" not in paths
+        assert f"skills/new-skill/{BROWSER_PROFILE_MARKER}" not in paths
 
     def test_no_include_dirs_returns_empty(self):
         assert marker_skip_globs({"name": "claude", "path": "~/.claude", "type": "claude"}) == []
 
-    @pytest.mark.parametrize("configured", ["skills/", "./skills", "skills"])
-    def test_include_root_exemption_survives_unnormalized_config(
-        self, tmp_path: Path, configured: str
-    ):
-        """`include_dirs` entries are never validated or normalized.
-
-        A trailing slash or a `./` prefix must not defeat the include-root
-        exemption: `rel_dir` comes from `as_posix()`, `dir_name` is raw
-        config, and a mismatch turns the whole configured tree into a skip
-        prefix — silently dropping hand-authored files out of sync.
-        (Greptile review, PR #161.)
-        """
+    def test_leftover_rendered_skill_names_stay_excluded(self, tmp_path: Path):
+        """The five rendered skill names stay excluded by NAME after mm dropped
+        support for their renderer, so leftover copies never start syncing;
+        a hand-authored sibling still syncs."""
         base = tmp_path / "codex"
-        skills = base / "skills"
-        skills.mkdir(parents=True)
-        (skills / MARKER_SKIP_NAME).write_text("misplaced")
-        mine = skills / "my-own"
-        mine.mkdir()
-        (mine / "SKILL.md").write_text("hand-authored")
-        cfg = {
-            "name": "codex",
-            "path": str(base),
-            "type": "generic",
-            "include_dirs": [configured],
-        }
-        assert marker_skip_globs(cfg) == []
-        assert "skills/my-own/SKILL.md" in walk_generic_source(cfg)
+        for name in ("roadmap", "full-review", "test-plan", "pair-review", "review-apparatus"):
+            (base / "skills" / name).mkdir(parents=True)
+            (base / "skills" / name / "SKILL.md").write_text("rendered")
+        (base / "skills" / "my-own").mkdir()
+        (base / "skills" / "my-own" / "SKILL.md").write_text("hand-authored")
+        source = get_default_source("codex")
+        assert source is not None
+        source["path"] = str(base)
+        assert set(walk_generic_source(source)) == {"skills/my-own/SKILL.md"}
 
     def test_literal_star_directory_is_a_prefix_not_a_glob(self, tmp_path: Path):
         """A marker under a directory named ``*`` must not exclude siblings."""
@@ -1656,7 +1613,7 @@ class TestMarkerSkipGlobs:
         base = tmp_path / "gstack"
         starred = base / "projects" / "*"
         starred.mkdir(parents=True)
-        (starred / MARKER_SKIP_NAME).write_text("planted")
+        (starred / BROWSER_PROFILE_MARKER).write_text("{}")
         (base / "projects" / "myapp").mkdir(parents=True)
         (base / "projects" / "myapp" / "role.md").write_text("keep")
         cfg = {
@@ -1855,17 +1812,6 @@ class TestBrowserProfileMarker94A:
         assert walk_generic_source(source, strict=True) == {}
         assert nested_repo_skip_prefixes(source, strict=True) == []
 
-    def test_absolute_include_root_keeps_extend_root_exemption(self, tmp_path):
-        self._write(tmp_path, ".extend-root", "notes.md")
-        source = {
-            "name": "notes",
-            "path": str(tmp_path),
-            "type": "generic",
-            "include_dirs": [str(tmp_path)],
-        }
-        assert marker_skip_globs(source, strict=True) == []
-        assert set(walk_generic_source(source, strict=True)) == {"notes.md"}
-
     @pytest.mark.parametrize(
         "configured", [["profile", "profile/Default"], ["profile/Default", "profile"]]
     )
@@ -2008,17 +1954,6 @@ class TestBrowserProfileMarker94A:
         }
         assert marker_skip_globs(source, strict=True) == ["profile"]
         self._assert_left_out(source, "profile/Default/Cookies", "notes/keep.md")
-
-    def test_extend_root_in_a_parent_does_not_skip_the_child(self, tmp_path: Path):
-        self._write(tmp_path, "rendered/.extend-root", "rendered/child/SKILL.md")
-        source = {
-            "name": "notes",
-            "path": str(tmp_path),
-            "type": "generic",
-            "include_dirs": ["rendered/child"],
-        }
-        assert marker_skip_globs(source, strict=True) == []
-        assert set(walk_generic_source(source, strict=True)) == {"rendered/child/SKILL.md"}
 
     def test_dotdot_include_does_not_adopt_an_outside_marker(self, tmp_path: Path):
         outside = tmp_path.parent / f"mm-out-{tmp_path.name}"
@@ -3082,9 +3017,9 @@ class TestStrictWalkers:
 
         root = tmp_path / "src"
         skills = root / "skills"
-        child = skills / "roadmap"
+        child = skills / "profile"
         child.mkdir(parents=True)
-        (child / ".extend-root").write_text("")
+        (child / BROWSER_PROFILE_MARKER).write_text("{}")
         (child / "SKILL.md").write_text("x")
         real_scandir = os.scandir
 

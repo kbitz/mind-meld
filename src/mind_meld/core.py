@@ -83,7 +83,6 @@ from mind_meld.lockfile import acquire_lock, release_lock
 from mind_meld.manifest import (
     ANCHOR_NAME,
     GROK_EXCLUDE_PATTERNS,
-    MARKER_SKIP_NAME,
     MUSE_EXCLUDE_PATTERNS,
     DiffResult,
     _under_skip_prefix,
@@ -657,10 +656,10 @@ def _build_exclude_map(
     """Map source name -> exclude_patterns and directory-skip prefixes.
 
     Empty glob entries are pruned. Marker-skip prefixes (directories
-    containing `.extend-root` or a browser profile's `Local State`) are
-    returned separately so the consumer-boundary filter can prefix-match
-    rather than fnmatch. Without that merge, a walker-only skip would emit
-    deletion tombstones for previously-synced generated files.
+    containing a browser profile's `Local State`) are returned separately
+    so the consumer-boundary filter can prefix-match rather than fnmatch.
+    Without that merge, a walker-only skip would emit deletion tombstones
+    for previously-synced generated files.
 
     ``nested_roots`` adds nested-checkout roots the caller already observed
     (pull's and diff's probe of incoming paths); this helper never walks for
@@ -722,8 +721,8 @@ def _filter_excluded_paths(
     Drops entries from `sources.<name>.files` and `tombstones` whose relative
     path matches any glob in `exclude_map[name]` or — when `include_map[name]`
     is non-empty — matches no allowlist pattern in it, AND any conflict-shaped
-    basename, `.extend-root` marker, `.git` segment in any letter case, or `.`
-    or empty segment. The push-side ``manifest._is_excluded`` gate matches a
+    basename, `.mind-meld-anchor` file, `.git` segment in any letter case, or
+    `.` or empty segment. The push-side ``manifest._is_excluded`` gate matches a
     `.git` segment in any letter case too, but not `.` or empty segments. A
     peer-chosen ``foo.sync-conflict-19700101-000000-deadbeef.md`` must not
     materialize — after the gc bar reads the filename timestamp, that
@@ -750,15 +749,14 @@ def _filter_excluded_paths(
     """
 
     def _conflict_shaped(rel_path: str) -> bool:
-        # `.extend-root` and `.git` are local selection markers: a peer-planted
-        # one would silently narrow what this Mac syncs. `.git` is found by a
+        # `.git` is a local selection marker: a peer-planted one would
+        # silently narrow what this Mac syncs. It is found by a
         # case-insensitive lstat on APFS, so match any case. Honest writers
         # never publish a `.git` segment (EXCLUDED matches every path part),
         # nor `.`/empty segments, which would dodge literal prefix matching.
         parts = rel_path.split("/")
         return (
             is_conflict_filename(parts[-1])
-            or parts[-1] == MARKER_SKIP_NAME
             or parts[-1] == ANCHOR_NAME
             or any(part.casefold() == ".git" or part in ("", ".") for part in parts)
         )
@@ -1211,7 +1209,7 @@ def _retain_prior_default_sources(
 ) -> SourceResolution:
     """Keep previously published default sources selected on legacy configs.
 
-    Auto-detect only appends gstack/codex/gstack-extend when the root is
+    Auto-detect only appends gstack/codex when the root is
     present. If a prior snapshot advertised one of those names and the
     root is now missing, selection would otherwise look like retirement.
     Explicit ``sync.sources`` stays user-curated.
@@ -3462,19 +3460,6 @@ def _migrate_config_core(*, yes: bool, dry_run: bool) -> bool:
         for s in (sources or [])
         if isinstance(s, dict) and isinstance(s.get("name"), str)
     }
-    include_dirs_new: dict[str, list[str]] = {}
-    for name, _patterns, _replaced in include_diffs:
-        src_entry = source_by_name.get(name, {})
-        current_dirs = src_entry.get("include_dirs")
-        retired_dirs = _config_module.RETIRED_DEFAULT_INCLUDE_DIRS.get(name, ())
-        default_src = get_default_source(name)
-        if (
-            default_src is not None
-            and isinstance(current_dirs, list)
-            and all(isinstance(d, str) for d in current_dirs)
-            and frozenset(current_dirs) in retired_dirs
-        ):
-            include_dirs_new[name] = list(default_src["include_dirs"])
 
     if diffs:
         explanation = "These globs stop per-machine caches and generated output from syncing"
@@ -3504,15 +3489,6 @@ def _migrate_config_core(*, yes: bool, dry_run: bool) -> bool:
                 "its local files. Deleting the key later brings this prompt back; editing "
                 "the list (even to empty) is respected as your choice."
             )
-        if any(name == "gstack-extend" for name, _p, _r in include_diffs):
-            console.print(
-                "\nFor gstack-extend: each machine's run history "
-                "(analytics/stage-runs/*.jsonl, one file per machine) is allowed; "
-                "the historical analytics/stage-runs.jsonl and the rest of analytics/ "
-                "stay on this machine. Publishing still requires matching include_dirs "
-                "or include_files. Other configured paths outside this allowlist stop "
-                "syncing; local files are kept. Edit include_patterns to retain custom paths."
-            )
         console.print("\n[bold]Recommended include_patterns updates:[/bold]")
         for name, patterns, replaced in include_diffs:
             if replaced is None:
@@ -3528,11 +3504,6 @@ def _migrate_config_core(*, yes: bool, dry_run: bool) -> bool:
                 console.print(f"    [red]- {p}[/red]")
             for p in shown_added:
                 console.print(f"    [green]+ {p}[/green]")
-            if name in include_dirs_new:
-                existing_dirs = set(source_by_name.get(name, {}).get("include_dirs") or [])
-                for d in include_dirs_new[name]:
-                    if d not in existing_dirs:
-                        console.print(f"    [green]+ include_dirs: {d}[/green]")
     if retired:
         console.print("\n[bold]Retired sources:[/bold]")
         for rname in retired:
@@ -3600,8 +3571,6 @@ def _migrate_config_core(*, yes: bool, dry_run: bool) -> bool:
                         merged["exclude_patterns"] = current + diff_map[src["name"]]
                     if src.get("name") in include_map_new:
                         merged["include_patterns"] = include_map_new[src["name"]]
-                        if src["name"] in include_dirs_new:
-                            merged["include_dirs"] = list(include_dirs_new[src["name"]])
                     new_sources.append(merged)
                 else:
                     new_sources.append(src)
