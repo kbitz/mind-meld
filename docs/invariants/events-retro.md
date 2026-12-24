@@ -592,8 +592,7 @@ no symlink, regular files only):
 
 Recorded and not read: Codex `session_index.jsonl`, `state_5.sqlite` and Muse
 `session-index.db` (a versioned, undocumented schema and a WAL read cost more than
-the plain files they duplicate), Paseo
-`workspaces.json`, gstack-extend `projects.json`.
+the plain files they duplicate) and Paseo `workspaces.json`.
 
 **Credential neighbours are never opened:** `~/.gemini/antigravity-cli/antigravity-oauth-token`,
 `~/.paseo/config.json`. Nothing lists those directories either. A new prober names

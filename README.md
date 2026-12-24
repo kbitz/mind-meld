@@ -32,7 +32,7 @@ Then [add your other machines](#add-a-machine). If you already run Syncthing wit
 
 ## Features
 
-- <a id="syncing-gstack"></a>**Agent context sync** for Claude Code, Codex, Grok Build, Muse, Antigravity, gstack and gstack-extend. [docs/SPEC.md](docs/SPEC.md#supported-agents) lists what each one syncs.
+- <a id="syncing-gstack"></a>**Agent context sync** for Claude Code, Codex, Grok Build, Muse, Antigravity and gstack. [docs/SPEC.md](docs/SPEC.md#supported-agents) lists what each one syncs.
 - **Project memory follows the repository.** Claude Code project memory matches across machines by git `origin`, so `/Users/user/code/app` and `/home/user/src/app` share one memory. If `mm` reports `Not placed here`, clone the project and run `mm pull` inside the checkout.
 - **Conflicts kept both ways.** Another machine's edit to a file you haven't changed applies directly, and `.jsonl` files and `MEMORY.md` merge line by line. Any other clash keeps your copy and saves the peer's beside it as a `.sync-conflict-*` file until you run `mm resolve`.
 - **30-day recovery.** When another machine deletes a file, `mm pull` moves your unchanged copy to `~/.config/mind-meld/deleted/` for 30 days.
@@ -203,6 +203,30 @@ If `/retro-fleet` looks empty or out of date, check `command -v mm` and `mm --ve
 To roll back to a release that supports your shared folder's format, run `UV_VENV_CLEAR=1 pipx install --force git+https://github.com/kbitz/mind-meld.git@vX.Y.Z`. It stays pinned until you run `mm update`. If you use `/retro-fleet`, move `~/.local/share/mind-meld/agent-skills/retro-fleet` aside as a backup, then run `mm install-skills` to install the matching skill.
 
 With the `agy` source enabled, Antigravity's conversation documents (the files directly inside each `~/.gemini/antigravity-cli/brain/<conversation>/` folder) now sync automatically alongside `~/.gemini/config` with no config change needed.
+
+<a id="gstack-extend-removed"></a>mm no longer syncs `~/.gstack-extend`, and
+`mm init` no longer offers or detects it. Upgrading moves and deletes nothing:
+the files under `~/.gstack-extend` stay where they are on every machine, and no
+deletion reaches other machines, including any still on an older mm. A
+`gstack-extend` entry left in `config.toml`, enabled or disabled, is ignored
+without error. The next attended `mm push` or `mm pull` offers to remove it,
+which also records the name in `disabled_sources`. You can run the cleanup
+yourself:
+
+```bash
+mm migrate-config
+```
+
+Skill folders that gstack-extend rendered as `roadmap`, `full-review`,
+`test-plan`, `pair-review` or `review-apparatus` under `~/.codex/skills` or
+`~/.gemini/config/skills` stay excluded. Any other folder it rendered there
+now syncs as new files, and nothing is deleted. To find those folders, list the
+marker file gstack-extend left in each one, then delete the folders you don't
+want:
+
+```bash
+find ~/.codex/skills ~/.gemini/config/skills -name .extend-root
+```
 
 `mm pull` no longer refuses machines whose last push came from an mm older than
 0.9.2 and still refuses an unreadable device record. `mm pull` and `mm resolve`

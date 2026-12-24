@@ -1,7 +1,7 @@
 # AGENTS.md
 
 ## Project
-Mind Meld (`mm`) — CLI that keeps one person's AI coding-agent context (Claude Code, Codex, Grok Build, Muse, Antigravity, gstack, gstack-extend) identical across macOS and Arch-based Linux machines over one shared Syncthing folder, end-to-end encrypted, reports fleet-wide usage with `retro-fleet`, and maintains a local cross-model memory index (`qmd`). [docs/SPEC.md](docs/SPEC.md) is the product authority, including what each host gets.
+Mind Meld (`mm`) — CLI that keeps one person's AI coding-agent context (Claude Code, Codex, Grok Build, Muse, Antigravity, gstack) identical across macOS and Arch-based Linux machines over one shared Syncthing folder, end-to-end encrypted, reports fleet-wide usage with `retro-fleet`, and maintains a local cross-model memory index (`qmd`). [docs/SPEC.md](docs/SPEC.md) is the product authority, including what each host gets.
 
 ## Stack
 Python 3.11+, typer, cryptography, argon2-cffi, keyring, secretstorage (Linux), rich, packaging.

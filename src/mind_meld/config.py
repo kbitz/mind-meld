@@ -44,7 +44,7 @@ DEFAULT_STORAGE_PATH = "~/Sync/mind-meld"
 # not user-prompted). Per-machine opt-out remains via `mm disable-source`.
 MM_INTERNAL_SOURCE_NAMES: frozenset[str] = frozenset({"mm-events"})
 
-RETIRED_SOURCE_NAMES: frozenset[str] = frozenset({"opencode"})
+RETIRED_SOURCE_NAMES: frozenset[str] = frozenset({"opencode", "gstack-extend"})
 
 # Only `mm enable-source`, or explicit inclusion at `mm init` or
 # `mm reconfigure-sources`, activates these sources.
@@ -101,25 +101,22 @@ def usage_capture_remedy(readiness: UsageCaptureReadiness, *, reader: str | None
 # errors still raise on every attempt; tests reset this set per case.
 _BOOTSTRAP_WARNED_PATHS: set[str] = set()
 
-# Skill directories that gstack-extend RENDERS per host (`setup --host auto`)
-# from one shared source. Each host gets a byte-different copy of the same
-# logical skill, so one upstream edit becomes N divergences across the fleet
-# and mm cannot know the copies are related — `skills/roadmap/SKILL.md`
-# historically conflicted under BOTH the codex and opencode sources in the
-# same pull (the opencode source was retired in Track 44A). Generated +
-# regenerable + already version-controlled upstream = not sync data.
-# Only the codex entry consumes this list today; the constant is kept so
-# Track 47A inherits the mechanism rather than re-extracting it. Splatted
-# into a fresh list at each use site because `get_default_source` hands
-# these lists to callers that mutate them.
+# Skill directories that a now-retired per-host renderer wrote from one shared
+# source. Each host got a byte-different copy of the same logical skill, so
+# one upstream edit became N divergences across the fleet and mm could not
+# know the copies were related — `skills/roadmap/SKILL.md` historically
+# conflicted under BOTH the codex and opencode sources in the same pull (the
+# opencode source was retired in Track 44A). Generated + regenerable + already
+# version-controlled upstream = not sync data.
 #
-# Detection is by NAME, matching the established `skills/gstack-*` convention,
-# PLUS a marker-aware walker skip (Track 47A): `manifest.marker_skip_globs`
-# drops any directory containing `.extend-root`. The globs remain as
-# belt-and-braces for dirs that lost their marker; a new gstack-extend
-# skill no longer needs a new glob here to drop out of sync.
-# `gstack-extend-init` and `gstack-extend-upgrade` are already covered by
-# `skills/gstack-*`.
+# mm no longer supports that renderer, but leftover copies can stay on disk,
+# so these globs stay excluded: dropping them would start publishing those
+# folders as new content on the next push. Explicit configs already carry the
+# globs in their written `exclude_patterns`, so keeping the defaults avoids
+# drift between new and existing configs. Detection is by NAME, matching the
+# established `skills/gstack-*` convention. The codex and agy entries splat
+# this list into a fresh list at each use site because `get_default_source`
+# hands these lists to callers that mutate them.
 _GENERATED_HOST_SKILL_GLOBS: list[str] = [
     "skills/roadmap/*",
     "skills/full-review/*",
@@ -317,19 +314,6 @@ RETIRED_DEFAULT_INCLUDE_PATTERNS: dict[str, tuple[frozenset[str], ...]] = {
     "gstack": (frozenset(_GSTACK_INCLUDE_PATTERNS_1_11_6),),
 }
 
-# Previous default `include_dirs` lists per source, each compared as a set.
-# `core._migrate_config_core` replaces a list only when the include migration
-# fires for that source and its `include_dirs` equals one of these; any other
-# list stays the owner's choice.
-RETIRED_DEFAULT_INCLUDE_DIRS: dict[str, tuple[frozenset[str], ...]] = {
-    "gstack-extend": (frozenset({"projects"}),),
-}
-
-_GSTACK_EXTEND_INCLUDE_PATTERNS: list[str] = [
-    "projects/**",
-    "analytics/stage-runs/*.jsonl",
-]
-
 DEFAULT_SOURCES: list[dict[str, Any]] = [
     {"name": "claude", "path": DEFAULT_CLAUDE_DIR, "type": "claude"},
     {
@@ -410,28 +394,6 @@ DEFAULT_SOURCES: list[dict[str, Any]] = [
             "projects/*/pair-review/session.yaml",
             *_GSTACK_GENERATOR_GLOBS,
         ],
-    },
-    {
-        # Sibling of the gstack source for gstack-extend's persistent state.
-        # `projects/` is the per-project state slot (mirrors gstack's
-        # `~/.gstack/projects/<slug>/` shape). `analytics/stage-runs/*.jsonl`
-        # is gstack-extend's per-host run history (one file per machine,
-        # named by `host_id` or the short nodename, created 0600 by
-        # gstack-extend v0.71.0+), read by gstack-extend's own reader, which
-        # joins the historical `analytics/stage-runs.jsonl` and the sorted
-        # `stage-runs/*.jsonl`; the historical file stays local because every
-        # machine has its own file at that same name (docs/invariants/sync.md
-        # "gstack-extend run history (Track 113A)"). Per-machine root
-        # bookkeeping (`config`, `just-upgraded-from`, `update-snoozed`,
-        # `projects.json`) and the rest of `analytics/` (`skill-usage.jsonl`,
-        # `workflow-metrics/`) stay local.
-        "name": "gstack-extend",
-        "path": "~/.gstack-extend",
-        "type": "generic",
-        "include_dirs": ["projects", "analytics/stage-runs"],
-        "include_patterns": [*_GSTACK_EXTEND_INCLUDE_PATTERNS],
-        "include_files": [],
-        "exclude_patterns": [],
     },
     {
         # Codex config.toml can embed MCP/provider environment variables, so
@@ -1163,26 +1125,6 @@ def _configured_sources(
                 {
                     **default_gstack,
                     "path": str(Path(default_gstack["path"]).expanduser()),
-                }
-            )
-
-    # Same auto-detect pattern for gstack-extend's per-project state slot.
-    gstack_extend_path = Path.home() / ".gstack-extend"
-    has_gstack_extend = any(s["name"] == "gstack-extend" for s in sources)
-    if (
-        not explicit_sources
-        and "gstack-extend" not in disabled
-        and not has_gstack_extend
-        and _optional_host_present(gstack_extend_path)
-    ):
-        default_gstack_extend = next(
-            (s for s in DEFAULT_SOURCES if s["name"] == "gstack-extend"), None
-        )
-        if default_gstack_extend:
-            sources.append(
-                {
-                    **default_gstack_extend,
-                    "path": str(Path(default_gstack_extend["path"]).expanduser()),
                 }
             )
 

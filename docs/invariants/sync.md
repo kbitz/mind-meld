@@ -1057,7 +1057,7 @@ narrowing that tuple fails a test.
 
 Publishing scans (`_push_core`, including the mm-events rescan) use strict mode: directory enumeration, classification, descriptor identity, and hash errors raise `SnapshotError` instead of omitting the path. Status also uses strict mode to avoid a falsely healthy comparison; other diagnostic walkers stay permissive. A published entry's digest and size describe the accepted file bytes and mtime describes that same observed revision. This is not a filesystem-wide atomic snapshot.
 
-**One changing file is held, not a refusal (Track 75A).** `SnapshotChanged(SnapshotError)` (`errors.py`, with `reason` `changed`, `vanished` or `grew`) is the only transient snapshot exception. It comes from `read_file_revision` and `_upload_changed_blobs`, classified at the raise site and never by message text. The reader reports changed, vanished or grew past `max_file_size` *while being read*: a file under the cap at its pre-open lstat and over it at the descriptor is `grew`; over it at both is the unchanged `_FileTooLarge` skip. The per-file lstat in the muse and generic loops separately re-probes `FileNotFoundError` once, then records `vanished` directly when a collector is present or raises plain `SnapshotError` without one. Everything else stays a plain `SnapshotError` and refuses the whole push, so a retry that lands in one of them refuses instead of holding: could not be read, directory enumeration (including a discovered directory that vanishes and `.extend-root` marker discovery), confinement (symlink, non-regular file, hardlink privacy), missing previously published roots, and still-present omissions. The subclass keeps every `except SnapshotError` handler, pull's included, unchanged.
+**One changing file is held, not a refusal (Track 75A).** `SnapshotChanged(SnapshotError)` (`errors.py`, with `reason` `changed`, `vanished` or `grew`) is the only transient snapshot exception. It comes from `read_file_revision` and `_upload_changed_blobs`, classified at the raise site and never by message text. The reader reports changed, vanished or grew past `max_file_size` *while being read*: a file under the cap at its pre-open lstat and over it at the descriptor is `grew`; over it at both is the unchanged `_FileTooLarge` skip. The per-file lstat in the muse and generic loops separately re-probes `FileNotFoundError` once, then records `vanished` directly when a collector is present or raises plain `SnapshotError` without one. Everything else stays a plain `SnapshotError` and refuses the whole push, so a retry that lands in one of them refuses instead of holding: could not be read, directory enumeration (including a discovered directory that vanishes and `Local State` marker discovery), confinement (symlink, non-regular file, hardlink privacy), missing previously published roots, and still-present omissions. The subclass keeps every `except SnapshotError` handler, pull's included, unchanged.
 
 Each read has one retry. At scan time `_record_file` retries immediately.
 At upload the verify read can defer its retry to the end of that source's
@@ -1311,52 +1311,6 @@ rotates out first; conflict history is unaffected. Migrate and push every
 active Mac before the next attended pull on any of them (README "Syncing
 gstack").
 
-### gstack-extend run history (Track 113A)
-
-The default `gstack-extend` source (`~/.gstack-extend`, `config.DEFAULT_SOURCES`) lists
-`include_dirs = ["projects", "analytics/stage-runs"]` and
-`include_patterns = ["projects/**", "analytics/stage-runs/*.jsonl"]`
-(`config._GSTACK_EXTEND_INCLUDE_PATTERNS`). Only regular `.jsonl` files directly in
-`analytics/stage-runs/` (such as `mac-a.jsonl` and `linux-a.jsonl`) publish and apply:
-`*` in `matches_include_patterns` never crosses `/`, so nested folders stay out, and
-`walk_generic_source` never follows a symlink, including a symlinked `analytics/` or
-`analytics/stage-runs/`. The cross-machine reader is gstack-extend's own telemetry
-reader, which joins the historical `analytics/stage-runs.jsonl` and the sorted
-`analytics/stage-runs/*.jsonl`.
-
-- **Why the historical file and the rest of `analytics/` stay local.** Before
-  gstack-extend v0.71.0, every machine wrote its own run rows to the same filename
-  `analytics/stage-runs.jsonl`; syncing it would make different machines' histories
-  collide at one path, and from v0.71.0 gstack-extend never writes that file again.
-  `analytics/skill-usage.jsonl`, `analytics/workflow-metrics/` and every other file
-  under `analytics/` stay local as well, and `_filter_excluded_paths` with
-  `_build_include_map` strips any excluded `analytics/` shape from peer and prior
-  manifests at the consumer boundary. gstack-extend's documented no-clobber move of the
-  historical file to `analytics/stage-runs/<host>.legacy.jsonl` (for example
-  `mac-a.legacy.jsonl`) produces a direct `.jsonl` child of `stage-runs/` that syncs
-  like any other per-host file; moving historical rows is gstack-extend's job, not mm's.
-- **Migration.** An explicit `[[sync.sources]]` entry for `gstack-extend` with no
-  `include_patterns` key is offered the default allowlist by
-  `_compute_recommended_includes_diff` (existing absent-key rule). When that migration
-  fires and the entry's `include_dirs` equals as a set a previous default frozen in
-  `config.RETIRED_DEFAULT_INCLUDE_DIRS` (`{"gstack-extend": (frozenset({"projects"}),)}`),
-  `core._migrate_config_core` also updates `include_dirs` to
-  `["projects", "analytics/stage-runs"]` in the same `patch_config_on_disk` write. Any
-  other `include_dirs` list (edited or extended) is respected as the owner's choice.
-  The new allowlist still narrows those custom entries: paths outside it stop syncing,
-  with no tombstones or local deletions. Publication also requires a matching
-  `include_dirs` or `include_files` entry; the preview explains both limits. A present
-  `gstack-extend` `include_patterns` list, even `[]`, is left unchanged and does not
-  trigger this directory update.
-- **Anchors, permissions and host collisions.** Adding `analytics/stage-runs` to
-  `include_dirs` makes it a scan root (`manifest.scan_roots`), so publishing pushes
-  write `.mind-meld-anchor` there; gstack-extend's `*.jsonl` reader glob ignores it.
-  Peers' pulled copies are written with the process umask like every synced file, not
-  gstack-extend's local `0600` creation mode. Two machines that write the same host
-  filename share one `stage-runs/<host>.jsonl` file, which then goes through the
-  ordinary `.jsonl` set-union merge on pull; setting gstack-extend's `host_id` gives
-  each machine its own file.
-
 ## Nested git checkouts are frozen, never published
 
 Source walkers that traverse directory trees prune a directory with a regular `.git` file (worktree or
@@ -1420,7 +1374,7 @@ exemption there minted tombstones for files still on disk.
 
 Frozen entries retire when the checkout is deleted (tombstones everywhere), or
 without tombstones (peer copies stay) when an `exclude_patterns` glob such as
-`<folder>/*` or a new `.extend-root` marker above the checkout covers them. A
+`<folder>/*` or a new `Local State` marker above the checkout covers them. A
 folder that only an empty marker froze (releases before this fix) unfreezes on
 the next push, its current bytes publish over the frozen entries with no
 tombstones, and pulls write peer files there again. The freeze also ends silently whenever the prior
@@ -1448,7 +1402,7 @@ entry can sit below a marker directory, and push drops (never freezes) its prior
 entries. Only sanitized
 display copies reach terminals; exclusion keys keep their original bytes.
 
-`.git` is a local selection marker like `.extend-root`: `_filter_excluded_paths`
+`.git` is a local selection marker: `_filter_excluded_paths`
 drops any peer path or tombstone with a `.git` segment in any letter case (APFS
 lstat matches `.GIT`), so a peer cannot plant one to switch off sync of a
 subtree. It also drops `.` and empty segments, which `Path` would normalize away
@@ -1477,25 +1431,25 @@ The four v0.12.51 additions, each with the observed conflict count:
 | `projects/*/decisions.active.json` | gstack | 18 | Derived snapshot, ONE minified `JSON.stringify` line |
 | `skills/.system/*` | codex | 16 | Codex's own bundled payload, version-stamped in `.codex-system-skills.marker` |
 | `projects/*/brain-cache/*` | gstack | 7 | gbrain per-machine cache |
-| `_GENERATED_HOST_SKILL_GLOBS` | codex | 2 | gstack-extend renders one shared skill per host, byte-differently. Historically also opencode; that source was retired in Track 44A (numbered 37B before the 2026-09-02 split). |
+| `_GENERATED_HOST_SKILL_GLOBS` | codex | 2 | A per-host renderer wrote one shared skill per host, byte-differently. mm no longer supports that renderer; the globs stay so leftover copies never start syncing. Historically also opencode; that source was retired in Track 44A (numbered 37B before the 2026-09-02 split). |
 
 **`decisions.active.json` — do NOT "fix" this with a JSON merge strategy.** It is a JSON array of records each carrying a unique `id`, so a union-by-`id` merge in `merge.py` looks obviously right and is wrong: `computeActive()` in gstack deliberately **omits superseded decisions**, so a union would resurrect every decision any machine had retired. Exclusion is the only correct resolution. It is also lossless — the source of truth `projects/*/decisions.jsonl` stays in scope and merges cleanly (37 clean merges on record over the same window), and `gstack-decision-search` self-heals via `rebuildSnapshot()` when the snapshot is absent or empty. Pinned by `test_gstack_derived_cache_globs_match_observed_paths`, which asserts `decisions.jsonl` and `decisions.archive.jsonl` are NOT matched by either new glob.
 
-**`_GENERATED_HOST_SKILL_GLOBS` is kept as a shared constant even though only the codex entry consumes it after Track 44A retired the opencode source.** The symmetry with opencode is historical — the same logical skill used to be rendered twice, and excluding it from one host only left the other half of the pair conflicting on every pull. Track 47A (the sync-surface card) inherits this mechanism rather than re-extracting the list. The list is still splatted (`*_GENERATED_HOST_SKILL_GLOBS`) rather than shared by reference because `get_default_source` hands these lists to callers that mutate them — pinned by `test_codex_entry_carries_every_generated_host_skill_glob` and `test_generated_host_skill_lists_are_not_aliased` (`codex["exclude_patterns"] is not _GENERATED_HOST_SKILL_GLOBS`).
+**`_GENERATED_HOST_SKILL_GLOBS` is kept as a shared constant, splatted into the codex and agy entries.** The symmetry with opencode is historical — the same logical skill used to be rendered twice, and excluding it from one host only left the other half of the pair conflicting on every pull. mm no longer supports the renderer that wrote these folders, and the globs stay anyway: leftover copies can remain on disk, dropping a glob would publish them as new content on the next push, and a "delete them first" step cannot run before an automatic upgrade. Explicit configs already carry the globs in their written `exclude_patterns`, so keeping the defaults avoids drift. The list is still splatted (`*_GENERATED_HOST_SKILL_GLOBS`) rather than shared by reference because `get_default_source` hands these lists to callers that mutate them — pinned by `test_codex_entry_carries_every_generated_host_skill_glob`, `test_agy_entry_carries_every_generated_host_skill_glob` and `test_generated_host_skill_lists_are_not_aliased` (`codex["exclude_patterns"] is not _GENERATED_HOST_SKILL_GLOBS`); `test_leftover_rendered_skill_names_stay_excluded` walks a codex tree holding all five names.
 
-**Detection is by name AND by marker (v0.14.0, Track 47A).** gstack-extend drops a `.extend-root` file in each dir it renders. `manifest.marker_skip_globs` returns those directories as **path prefixes, not fnmatch globs** — `_under_skip_prefix` matches `rel_path == prefix` or `rel_path.startswith(prefix + "/")`. A `{rel_dir}/*` glob would be wrong twice over: fnmatch `*` crosses `/`, and a directory literally named `*` carrying a marker would exclude every sibling subtree. `walk_generic_source` and `core._build_exclude_map` both thread the prefixes alongside `exclude_patterns` so `_filter_excluded_paths` strips them from prior/peer manifests too. A marker skip must not generate deletion tombstones, exactly as adding a glob must not. The name-based `_GENERATED_HOST_SKILL_GLOBS` stay as belt-and-braces for dirs that lost their marker; a new gstack-extend skill no longer needs a new glob to drop out of sync.
+**Marker skips are path prefixes (Track 47A machinery).** `manifest.marker_skip_globs` returns each directory that holds a skip marker as a **path prefix, not an fnmatch glob** — `_under_skip_prefix` matches `rel_path == prefix` or `rel_path.startswith(prefix + "/")`. A `{rel_dir}/*` glob would be wrong twice over: fnmatch `*` crosses `/`, and a directory literally named `*` carrying a marker would exclude every sibling subtree. `walk_generic_source` and `core._build_exclude_map` both thread the prefixes alongside `exclude_patterns` so `_filter_excluded_paths` strips them from prior/peer manifests too. A marker skip must not generate deletion tombstones, exactly as adding a glob must not. The only marker is `Local State` (below). The retired renderer's per-directory marker no longer skips anything: mm neither excludes that file nor drops it on pull, so a leftover rendered folder outside the five name globs and `skills/gstack-*` publishes as new files, deleting nothing (README "Upgrading" lists how to find and remove such folders).
 
-**Browser profiles (Track 94A).** A directory holding a regular, non-symlink `Local State` file (`manifest.BROWSER_PROFILE_MARKER`, written by Chromium and Electron at the root of a user-data directory) is skipped in every generic source, the same way as an `.extend-root` directory: `marker_skip_globs` returns it as a path **prefix**, never a glob, and no folder name is hard-coded (`chrome-profile`, `signed-profile` and `.dev/user-data` all occur). Differences from `.extend-root`:
+**Browser profiles (Track 94A).** A directory holding a regular, non-symlink `Local State` file (`manifest.BROWSER_PROFILE_MARKER`, written by Chromium and Electron at the root of a user-data directory) is skipped in every generic source: `marker_skip_globs` returns it as a path **prefix**, never a glob, and no folder name is hard-coded (`chrome-profile`, `signed-profile` and `.dev/user-data` all occur). Details:
 
-- No include-root exemption. A `Local State` on an include root returns that include as its prefix; `.extend-root` there still marks nothing. With `include_dirs = ["."]`, prefix `.` means the whole source, including explicit `include_files`, and the walker and nested-repository inventory return before descending.
-- Parents of every selected `include_dirs` entry and `include_files` entry are checked, up to and including the source root, for a regular non-symlink `Local State`. The directory that holds it is the prefix, so an include that starts inside the profile (`include_dirs = ["profile/Default"]`, or `include_files` with no `include_dirs`) is left out of the walk and out of the prior manifest, with no tombstone. `.extend-root` is not looked up in parents and keeps its include-root exemption. A symlink directory is not entered, a symlink marker marks nothing, a missing path is not an error, and the walk never goes above the source root. A directory inside a nested checkout is not probed, because that checkout is already frozen. Strict mode refuses on a read error; permissive mode skips it.
+- A `Local State` on an include root returns that include as its prefix (an include that is itself a profile is skipped whole). With `include_dirs = ["."]`, prefix `.` means the whole source, including explicit `include_files`, and the walker and nested-repository inventory return before descending.
+- Parents of every selected `include_dirs` entry and `include_files` entry are checked, up to and including the source root, for a regular non-symlink `Local State`. The directory that holds it is the prefix, so an include that starts inside the profile (`include_dirs = ["profile/Default"]`, or `include_files` with no `include_dirs`) is left out of the walk and out of the prior manifest, with no tombstone. A symlink directory is not entered, a symlink marker marks nothing, a missing path is not an error, and the walk never goes above the source root. A directory inside a nested checkout is not probed, because that checkout is already frozen. Strict mode refuses on a read error; permissive mode skips it.
 - `_collect_marker_files` looks `Local State` up by name before stat-ing any sibling and returns without descending. A live profile churns, and a strict scan refuses on an entry that vanishes mid-scan, so profile internals are never enumerated or stat-ed.
 - No tombstones: `core._build_exclude_map` feeds the same prefixes to `_filter_excluded_paths`, so the first push after the marker appears drops the profile from the manifest without a deletion record.
-- A peer's `Local State` goes through ordinary source filters; it is not categorically dropped as a peer-planted `.extend-root` is (`_filter_excluded_paths._conflict_shaped` is unchanged). Where those filters admit it, the local marker stops later republication. A peer can therefore plant one and narrow a subtree: lost propagation, nothing deleted. The resulting local prefix also filters later peer tombstones for the marker; to restore propagation, remove an unwanted marker locally and exclude that exact marker path until its publisher stops listing it. A marker at a selected source root can stop the whole source, not only a subtree.
+- A peer's `Local State` goes through ordinary source filters; `_filter_excluded_paths._conflict_shaped` does not drop it categorically. Where those filters admit it, the local marker stops later republication. A peer can therefore plant one and narrow a subtree: lost propagation, nothing deleted. The resulting local prefix also filters later peer tombstones for the marker; to restore propagation, remove an unwanted marker locally and exclude that exact marker path until its publisher stops listing it. A marker at a selected source root can stop the whole source, not only a subtree.
 
 Transition residual: until every Mac runs this release, an un-upgraded peer keeps publishing profile files, and a migrated Mac without that profile can receive them on pull. The new artifact allowlist admits document types but drops the extensionless `Local State`, so those unmarked fragments can be republished indefinitely, even after the fleet upgrades. With no allowlist the marker can arrive too. There is no pull-side profile detection. Narrowing deletes nothing: existing copies require manual identification, exact local exclusions and a push before deletion on every Mac, including those without a copy; wait for dormant Macs too (README "Upgrading"). Leave those explicit exclusions in place to prevent stale copies returning, since deleting a marked directory also removes the marker that was protecting it. Deleting a still-published copy without that sequence can mint tombstones, which an un-upgraded peer applies into the 30-day recoverable store. A non-browser directory holding a file named `Local State` drops out of sync silently, which loses propagation but deletes nothing.
 
-The remaining over-exclusion: `roadmap`, `full-review`, `test-plan`, `pair-review`, and `review-apparatus` are **generic names**, and unlike `skills/gstack-*` they carry no distinguishing prefix. A user who hand-authors `~/.codex/skills/roadmap/SKILL.md` on a machine without gstack-extend (and without an `.extend-root` marker) still gets it **silently dropped from sync** by the name glob. Nothing is deleted (exclusion only narrows the manifest), so this is lost propagation rather than lost data, but the user is not told.
+The remaining over-exclusion: `roadmap`, `full-review`, `test-plan`, `pair-review`, and `review-apparatus` are **generic names**, and unlike `skills/gstack-*` they carry no distinguishing prefix. A user who hand-authors `~/.codex/skills/roadmap/SKILL.md` still gets it **silently dropped from sync** by the name glob. Nothing is deleted (exclusion only narrows the manifest), so this is lost propagation rather than lost data, but the user is not told.
 
 **`skills/gstack/*` on `codex` (Track 127A).** gstack's `setup` also writes a `~/.codex/skills/gstack/` runtime root holding `SKILL.md`, `.source-path` (the machine's absolute checkout path), and nested `skills/gstack/<skill>/SKILL.md` copies. The manager reported two first-pull conflicts on 2026-11-09, at `.source-path` and `plan-design-review/SKILL.md`; that report was not reproduced here. `skills/gstack-*` requires a literal hyphen and misses this runtime root. `skills/gstack/*` covers its top-level files, dotfiles and nested copies because fnmatch's `*` crosses `/`; user-authored skills outside it remain synced. Each machine's gstack setup regenerates the tree, and a peer's `.source-path` can name the wrong home (`/Users/user/...` versus `/home/user/...`). gstack 1.97.0.0's setup was checked: `AGY_SKILLS="$HOME/.gemini/antigravity-cli/skills"` and `GEMINI_SKILLS="$HOME/.gemini/skills"` both lie outside mm's `agy` source at `~/.gemini/config`; that source needs no added glob. As with every exclusion, files and conflict sidecars an earlier pull already wrote remain in place, including a peer's `.source-path`; gstack's own setup can rewrite its generated install.
 
@@ -1566,9 +1520,14 @@ warning and attended migration prompt, which re-adds it by default.
 Per-machine source toggle. `[sync].disabled_sources: list[str]` lists source
 names to skip on this device only (config.toml is per-machine, never synced).
 `get_sources()` filters by name after resolution and before the path-existence
-filter. Retired source names (`RETIRED_SOURCE_NAMES = frozenset({"opencode"})`)
-are dropped silently so old configs and peer manifests continue working without
-minting deletion tombstones. The default `grok` source (`type: "grok"`, Tracks 109A and 111A)
+filter. Retired source names (`RETIRED_SOURCE_NAMES = frozenset({"opencode",
+"gstack-extend"})`) are dropped silently so old configs and peer manifests
+continue working without minting deletion tombstones. mm no longer supports
+gstack-extend: it is not a default, never auto-detected, and an explicit block
+written by an earlier `mm init`, enabled or disabled, is ignored at resolution
+until `mm migrate-config` removes it and records the name in
+`disabled_sources` (the attended push/pull prompt offers that; a non-TTY run
+warns with `Run: mm migrate-config`). The default `grok` source (`type: "grok"`, Tracks 109A and 111A)
 has its own walker shape (`skills/`, `commands/`, `rules/`, and the allowlisted
 `memory-v2/` subtrees `memory-v2/global/topics/**/*.md` and
 `memory-v2/workspaces/*/topics/**/*.md` hardcoded at
@@ -1648,7 +1607,7 @@ never auto-activates in background resolution without an explicit `[[sync.source
 entry: Muse creates an empty `memory/` directory on first run, so `config.muse_memory_dir_exists`
 requires `memory/` to be a real directory (not a symlink) holding at least one
 regular file (not a symlink) whose basename does not match `MUSE_EXCLUDE_PATTERNS`.
-In `mm init`, all user-facing sources (`claude`, `gstack`, `gstack-extend`, `codex`,
+In `mm init`, all user-facing sources (`claude`, `gstack`, `codex`,
 `grok`, `muse`, `agy`) default to yes (`[y/n] (Enter = y)`) when detected and no
 (`[y/n] (Enter = n)`) otherwise; in `mm reconfigure-sources`, each source defaults
 to its current active state (or to detected on a legacy config without explicit
@@ -1680,8 +1639,39 @@ deletion record deletes under it either). Re-enabling brings the source's files 
 fresh entries (not tombstones). Sidecar recovery filters too so a corrupt-
 manifest recovery on a freshly-disabled config doesn't re-introduce
 disabled-source paths via the sidecar. All five scenarios (push, re-enable,
-pull, sidecar recovery, gc) plus the Track 44A retirement transition pinned
-in `tests/test_integration.py::TestDisabledSourcesTombstoneSuppression`.
+pull, sidecar recovery, gc) plus the retirement transition for each retired
+name pinned in `tests/test_integration.py::TestDisabledSourcesTombstoneSuppression`.
+
+**A source vanishing from a manifest deletes nothing.** Manifests are complete
+snapshots, but peers learn of deletions only through tombstones, and only the
+publishing device mints them (`manifest.generate_tombstones`, comparing its own
+prior manifest with its new one). A consumer never infers a deletion because a
+path or a whole source is absent from a peer's manifest. When a source is
+retired:
+
+- Publisher (upgraded device): `_filter_unselected_sources` removes the retired
+  section from the prior manifest before `generate_tombstones`, so both sides
+  of the comparison lack it and no `<name>:*` tombstone is minted; established
+  unexpired tombstones carry forward. `_prove_omitted_paths_absent` never sees
+  the section, so a deleted root cannot refuse push. Push never deletes local
+  files.
+- Consumer (upgraded device): `_filter_disabled_sources` drops the retired
+  section from every peer manifest before `collect_tombstones`. The retired root
+  is no longer a pull source, so no write or tombstone lands under it, even a
+  hashed tombstone a previous mm published.
+- Consumer still on a previous mm: the section disappears from the upgraded
+  device's manifest with no new tombstones. That pull applies peer files and
+  peer tombstones only, so its files under the root stay; it just stops
+  receiving that device's updates.
+
+Pinned for gstack-extend by `test_push_with_stale_retired_host_block_deletes_nothing`
+(enabled or disabled block, root kept or deleted),
+`test_push_on_legacy_config_ignores_leftover_retired_host_root`,
+`test_pull_ignores_previous_mm_retired_host_tombstone`, the parametrized
+`test_retired_source_emits_no_tombstones_across_the_transition` and
+`test_legacy_peer_retired_section_is_ignored`, and
+`test_source_vanishing_from_peer_manifest_deletes_nothing` (the consumer rule
+with a non-retired source).
 
 `seen_sources.py` (new module, mirrors pullhistory.py shape) tracks per-machine
 acknowledgment of source names at `~/.config/mind-meld/seen-sources.json`
@@ -2197,7 +2187,7 @@ The omission is tombstone-safe only because `_push_core` filters the recovered p
 
 On pull, `_classify_with_ledger` checks each destination before hashing or settling it, routing symlinked paths to the existing apply skip without queuing a ledger flush. `_download_and_apply` checks again before containment resolution. It returns `skipped` with a breadcrumb when the destination itself is a symlink (including dangling) or any component strictly below the source root is one. This prevents `atomic_write_bytes` from replacing a local link or following it outside the source. `_apply_incoming_file` repeats the leaf check for direct callers. A symlinked source root remains allowed. Skipping is intentional rather than a conflict: a conflict outcome would create a new `.sync-conflict-*` sidecar on every pull beside a link that can never become writable.
 
-Default Codex exclusions additionally cover the known generated skill namespaces (`skills/gstack-*`, `skills/gstack/*`, `skills/log-work/*`, and `skills/retro-fleet/*`) while leaving hand-authored skill trees syncable. v0.12.51 extended that set: `skills/.system/*` (Codex only — its own bundled payload) and `config._GENERATED_HOST_SKILL_GLOBS` (gstack-extend's per-host renders; historically shared with the opencode source, which Track 44A retired). Track 91A adds `plugins/cache/*` and `plugins/.remote-plugin-install-staging/*` (Codex installs and removes plugin version folders there itself; a removal would otherwise read as a deletion and delete the same files on a peer). See "Generated files are not sync data" above for the counts and the reasoning. `manifest.GROK_EXCLUDE_PATTERNS` deliberately did NOT follow; the omission is a measured absence documented at that constant. These globs are migration-safe through the existing exclude consumer-boundary filter; dynamic symlink filtering remains the forward-compatible safety net for new installer layouts and explicit source configurations.
+Default Codex exclusions additionally cover the known generated skill namespaces (`skills/gstack-*`, `skills/gstack/*`, `skills/log-work/*`, and `skills/retro-fleet/*`) while leaving hand-authored skill trees syncable. v0.12.51 extended that set: `skills/.system/*` (Codex only — its own bundled payload) and `config._GENERATED_HOST_SKILL_GLOBS` (a retired per-host renderer's leftover folders; historically shared with the opencode source, which Track 44A retired). Track 91A adds `plugins/cache/*` and `plugins/.remote-plugin-install-staging/*` (Codex installs and removes plugin version folders there itself; a removal would otherwise read as a deletion and delete the same files on a peer). See "Generated files are not sync data" above for the counts and the reasoning. `manifest.GROK_EXCLUDE_PATTERNS` deliberately did NOT follow; the omission is a measured absence documented at that constant. These globs are migration-safe through the existing exclude consumer-boundary filter; dynamic symlink filtering remains the forward-compatible safety net for new installer layouts and explicit source configurations.
 
 Honest writers (`manifest.walk_*`) build rel keys via `path.relative_to(base)` which by construction NEVER produces `..` segments or absolute paths, so the validator only fires on attacker-crafted manifests; legitimate sync is unaffected. Mirrors `storage/keys.py:_validate_component`'s sibling defense for the sha256 component (sha is hex-bounded, rel_path is free-form, so rel_path is strictly the more reachable surface). Pinned by `tests/test_manifest.py::TestLoadManifestRelPathTraversal` (load-boundary rejection: 11 cases) and `tests/test_pull_helpers.py::TestDownloadAndApplyPathTraversalGuard` (apply-site belt-and-braces: 3 cases). Fuzz strategies in `tests/test_manifest_fuzz.py` were narrowed to the new `valid_rel_path_strategy` for round-trip tests; the wild-input invariant (normalize tolerates garbage) remains covered by `arbitrary_dict_strategy` because `normalize_manifest` itself is unchanged.
 
