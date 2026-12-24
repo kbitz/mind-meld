@@ -9,8 +9,8 @@ best-effort.
 With fsync=True, normal return confirms file and parent flushes as reported
 by the platform. Darwin prefers F_FULLFSYNC, falling back to os.fsync on
 unsupported operations; other platforms use os.fsync. This does not certify
-physical power-loss survival, iCloud upload, peer visibility or freedom from
-cloud conflicts. fsync=False provides replacement visibility without fsync calls.
+physical power-loss survival, sync upload, peer visibility or freedom from
+sync conflicts. fsync=False provides replacement visibility without fsync calls.
 
 See docs/invariants/sync.md#atomic-write-publication-failures for the
 "Atomic write publication failures" contract and caller recovery audit.
@@ -243,7 +243,6 @@ def _pytest_refused_roots(
         (home / suffix, suffix)
         for suffix in (
             ".config/mind-meld",
-            "Library/Mobile Documents/com~apple~CloudDocs/mind-meld",
             "Sync/mind-meld",
             ".local/share/mind-meld",
             ".claude",

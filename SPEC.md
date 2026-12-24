@@ -33,7 +33,7 @@ Every piece of documentation targets one of two audiences:
 
 ## Architecture
 
-Single local-folder storage backend at the root of a shared Syncthing folder (`~/Sync/mind-meld` by default; mm never moves an existing configured path, and a Mac not yet moved to Syncthing keeps its iCloud Drive path ([docs/SPEC.md](docs/SPEC.md))). Encrypted blobs and manifests are written to that folder on disk, and Syncthing replicates them between each machine's `~/Sync/mind-meld/`. The CLI supports multiple sync sources (e.g. `~/.claude` and `~/.gstack`) via configurable `[[sync.sources]]` in config.toml.
+Single local-folder storage backend at the root of a shared Syncthing folder (`~/Sync/mind-meld` by default; mm never moves an existing configured path ([docs/SPEC.md](docs/SPEC.md))). Encrypted blobs and manifests are written to that folder on disk, and Syncthing replicates them between each machine's `~/Sync/mind-meld/`. The CLI supports multiple sync sources (e.g. `~/.claude` and `~/.gstack`) via configurable `[[sync.sources]]` in config.toml.
 
 ```
 ┌─────────────┐      encrypted blobs       ┌───────────────────────┐
@@ -83,7 +83,7 @@ Track 16A (v0.12.21) cut six modules out of `cli.py`. The load-bearing rule that
 
 ### No API Server
 
-claude-sync.com runs an API that brokers auth, generates presigned URLs, and stores manifests. We skip all of that. The CLI reads and writes encrypted blobs in the shared Syncthing folder on the local filesystem (`~/Sync/mind-meld` by default; existing configured paths are never moved automatically, and a Mac not yet moved to Syncthing keeps its iCloud Drive path ([docs/SPEC.md](docs/SPEC.md))). Manifests live alongside the data.
+claude-sync.com runs an API that brokers auth, generates presigned URLs, and stores manifests. We skip all of that. The CLI reads and writes encrypted blobs in the shared Syncthing folder on the local filesystem (`~/Sync/mind-meld` by default; existing configured paths are never moved automatically ([docs/SPEC.md](docs/SPEC.md))). Manifests live alongside the data.
 
 ---
 
@@ -351,9 +351,9 @@ fingerprint and refuses on mismatch with an actionable error.
 - If a user enters the wrong passphrase, decryption fails with a clear error (GCM tag verification), not silent corruption
 
 **Threat model:**
-- **iCloud compromise:** attacker sees only encrypted blobs + device metadata. No session content, no file paths (manifest is encrypted too).
+- **Shared-folder compromise:** attacker sees only encrypted blobs + device metadata. No session content, no file paths (manifest is encrypted too).
 - **Lost/stolen device:** attacker needs both filesystem access AND the OS keyring passphrase (or the encryption passphrase itself) to decrypt.
-- **Man-in-the-middle:** iCloud uses TLS for cloud sync. Even if transport is compromised, data is encrypted at rest.
+- **Man-in-the-middle:** Syncthing encrypts device-to-device transport with TLS. Even if transport is compromised, data is encrypted at rest.
 - **NOT in scope:** protecting against a compromised device with active malware that can read process memory. If your machine is owned, your Claude sessions are already exposed locally in `~/.claude/`.
 
 ### Storage Interface
@@ -372,7 +372,7 @@ class LocalBackend:
 
 - Keys map to file paths relative to the configured root folder.
 - Atomic writes via temp file + `os.replace`. Replacement is the publication point; see [atomic write publication failures](docs/invariants/sync.md#atomic-write-publication-failures) for what a failed durable write does and does not guarantee.
-- Recognizes iCloud, Dropbox and Syncthing conflict copies (see Conflict Resolution). Foreign temporary names are excluded from key listings; observed keys that disappear are retried briefly. See [storage reads and waiting](docs/invariants/sync.md#syncthing-tolerant-reads-and-waiting-track-87a).
+- Recognizes Syncthing and Dropbox conflict copies (see Conflict Resolution). Foreign temporary names are excluded from key listings; observed keys that disappear are retried briefly. See [storage reads and waiting](docs/invariants/sync.md#syncthing-tolerant-reads-and-waiting-track-87a).
 
 Factory function `get_backend(config) → LocalBackend` reads `config.storage.path` and returns the backend.
 
@@ -509,7 +509,7 @@ attended push's conditional activity tail and exit contract, read
 1. Acquire lockfile. Before listing devices, check folder delivery through Syncthing's read-only API for both mm-managed and owner-managed folders. A terminal pull may show progress and wait up to `[sync] pull_syncthing_wait_ms` (default 15,000 ms) after the initial probe. Non-terminal pulls probe once. Previews and the `mm init` join pull skip this delivery check.
 2. List devices from `devices/` prefix.
 3. If `--from` specified, pull only that device's manifest. Otherwise pull all.
-4. Download + decrypt remote manifest(s). Handle iCloud/Dropbox/Syncthing conflict resolution if applicable.
+4. Download + decrypt remote manifest(s). Handle Syncthing/Dropbox conflict resolution if applicable.
 5. If `--source` specified, diff only that source. Otherwise diff all sources.
 6. Apply tombstones: files in the remote manifest tombstone set are skipped (and, in step 12, may be deleted).
 7. For each incoming file, re-read the local hash and mtime, then decide per the pull rule (`pullplan.decide`, via `_apply_incoming_file`): write / matched / skip / fast-forward / older (held) / stale / union-merge / conflict-copy, using this machine's last-synced base for that peer and the `from` ancestry the peer published. A file the rule skips reads no blob. See Conflict Resolution for the rule.
@@ -526,7 +526,7 @@ attended push's conditional activity tail and exit contract, read
 
 1. Acquire lockfile.
 2. Sweep this device's stale `tmp*.tmp` files left behind by a crashed push (runs under the lock already held, so no concurrent writer can race it).
-3. Read and decrypt only this device's raw manifest (no exclude or disabled-source filtering). If it is missing, warn that blob collection was skipped and no blobs were deleted, then continue with local retention. If it is corrupt or newer-format, or only conflict copies (iCloud, Dropbox or Syncthing) of it load because the canonical is absent or unreadable, refuse in apply and preview. When only conflict copies load, `mm push` rewrites the canonical even with no content change; newer-format and unrecoverable corrupt manifests keep their own refusal guidance.
+3. Read and decrypt only this device's raw manifest (no exclude or disabled-source filtering). If it is missing, warn that blob collection was skipped and no blobs were deleted, then continue with local retention. If it is corrupt or newer-format, or only conflict copies (Syncthing or Dropbox) of it load because the canonical is absent or unreadable, refuse in apply and preview. When only conflict copies load, `mm push` rewrites the canonical even with no content change; newer-format and unrecoverable corrupt manifests keep their own refusal guidance.
 4. Collect the SHA-256 hashes that manifest references.
 5. Re-read this device's manifest, refusing or skipping on the same conditions and adding any new references, then list only `data/<this-device-id>/` (`storage.keys.data_prefix`).
 6. Delete listed blobs whose parsed owner is this device and whose hash is unreferenced. Peer namespaces are never listed, counted or deleted.
@@ -560,15 +560,14 @@ The command body and own-device blob collection (`gc`, `_do_gc`) live in `gcflow
 
 ## Conflict Resolution
 
-There are two distinct conflict surfaces: **manifest-level conflicts** created by the iCloud/Dropbox/Syncthing sync layer, and **source-file conflicts** where the same logical file was edited on two machines before a sync round-trip.
+There are two distinct conflict surfaces: **manifest-level conflicts** created by the Syncthing/Dropbox sync layer, and **source-file conflicts** where the same logical file was edited on two machines before a sync round-trip.
 
-### Manifest conflicts (iCloud / Dropbox / Syncthing)
+### Manifest conflicts (Syncthing / Dropbox)
 
-iCloud Drive (and Dropbox or Syncthing, if the storage path points there) can create conflicted copies when two machines write the same file concurrently.
+Syncthing (and Dropbox, if the storage path points there) can create conflicted copies when two machines write the same file concurrently.
 
-**iCloud conflict pattern:** `filename 2.ext`, `filename 3.ext`
-**Dropbox conflict pattern:** `filename (conflicted copy YYYY-MM-DD).ext`
 **Syncthing conflict pattern:** `<stem>.sync-conflict-YYYYMMDD-HHMMSS[-<7 chars>]<ext>` (including stacked and extensionless forms)
+**Dropbox conflict pattern:** `filename (conflicted copy YYYY-MM-DD).ext`
 
 The `LocalBackend` detects these patterns via regex matching.
 
@@ -946,7 +945,7 @@ lists the other commands that use the shared forms, and conversion of the
 remaining commands is tracked separately.
 
 Illustrative problem messages, rather than exact CLI transcripts:
-- `push: failed to write blob abc123.enc — disk full. Free space on iCloud Drive.`
+- `push: failed to write blob abc123.enc — disk full. Free space on the sync volume.`
 - `pull: failed to decrypt manifest — GCM tag mismatch. Wrong passphrase or corrupt data. Re-push from source device.`
 - `push: skipped large-artifact.png (67MB) — exceeds max_file_size (50MB). Increase sync.max_file_size in config.toml to include it.`
 

@@ -382,7 +382,7 @@ class TestVanishedManifest:
         self, tmp_path, monkeypatch
     ):
         _isolate_sidecar(monkeypatch, tmp_path)
-        storage_path = tmp_path / "icloud"
+        storage_path = tmp_path / "storage"
         folder = SyncthingFolder(storage_path)
         monkeypatch.setattr("mind_meld.cli.get_backend", lambda config: folder)
         claude_a = tmp_path / "claude-a"
@@ -592,7 +592,7 @@ class TestPushRewriteOnRecovery:
     def test_corrupt_remote_healed_when_no_file_changes(self, tmp_path, monkeypatch):
         _isolate_sidecar(monkeypatch, tmp_path)
 
-        storage_path = tmp_path / "icloud"
+        storage_path = tmp_path / "storage"
         backend = LocalBackend(storage_path)
 
         claude_a = tmp_path / "claude-a"
@@ -711,7 +711,8 @@ class TestRejectedHostileSiblingFetch:
         parent.mkdir(parents=True)
         manifest = _make_manifest("mac-a", {"keep.md": {"sha256": "aaa"}})
         enc = encrypt(serialize_manifest(manifest), PASSPHRASE, memory_kb=MEMORY_KB)
-        (parent / "manifest.json 2.enc").write_bytes(enc)
+        copy = parent / "manifest.json.sync-conflict-20260101-101010-ABCDEFG.enc"
+        copy.write_bytes(enc)
         hostile_name = "manifest.json (conflicted copy 2026-03-18\x1b]52;c;ZXZpbA==\x07).enc"
         hostile = parent / hostile_name
         hostile.write_bytes(b"garbage")
@@ -726,7 +727,7 @@ class TestRejectedHostileSiblingFetch:
         assert "failed validation" in captured.err
         assert "\x1b" not in captured.err
         assert "\x07" not in captured.err
-        assert (parent / "manifest.json 2.enc").read_bytes() == enc
+        assert copy.read_bytes() == enc
 
 
 class TestPushRecoveryIntegration:
@@ -738,8 +739,8 @@ class TestPushRecoveryIntegration:
     def test_sidecar_recovery_preserves_deletion_across_corruption(self, tmp_path, monkeypatch):
         _isolate_sidecar(monkeypatch, tmp_path)
 
-        # Shared storage (simulates iCloud)
-        storage_path = tmp_path / "icloud"
+        # Shared storage (simulates Syncthing folder)
+        storage_path = tmp_path / "storage"
         backend = LocalBackend(storage_path)
 
         # Mac A config — we drive push directly
@@ -784,7 +785,7 @@ class TestPushRecoveryIntegration:
             f"expected a tombstone for kill.md, got {list(tombstones)}"
         )
 
-        # CORRUPT the remote manifest (simulate iCloud glitch / bit rot).
+        # CORRUPT the remote manifest (simulate sync glitch / bit rot).
         backend.put("manifests/mac-a/manifest.json.enc", b"completely-garbage")
 
         # Third push with no changes to local files — the recovery chain
@@ -930,7 +931,7 @@ class TestRecoverAbandonManifestDestructive:
         runner = CliRunner()
 
         # Setup: single device, single claude source, one file, push once.
-        storage = tmp_path / "icloud"
+        storage = tmp_path / "storage"
         storage.mkdir()
         backend = LocalBackend(storage)
         bootstrap_crypto_init(backend, PASSPHRASE, argon2_memory_kb=MEMORY_KB)

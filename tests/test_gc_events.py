@@ -1,7 +1,7 @@
 """Tests for ``_gc_old_event_files`` — Track 7B fleet retention.
 
 The reaper drops day files older than ``EVENTS_RETENTION_DAYS`` (90).
-Reap by FILENAME date (Codex C5/C6) — iCloud restores rewrite mtimes
+Reap by FILENAME date (Codex C5/C6) — sync or backup restores rewrite mtimes
 back to "now" while the filename's YYYY-MM-DD is intrinsic to the
 event-day boundary.
 
@@ -97,14 +97,14 @@ class TestGcOldEventFiles:
         assert not f.exists()
 
     def test_reap_by_filename_date_not_mtime(self, tmp_path):
-        """Codex C5/C6: iCloud restore can rewrite mtime to "now" while
+        """Codex C5/C6: sync or backup restore can rewrite mtime to "now" while
         the filename date is intrinsic. The reaper uses the filename, not
         st_mtime."""
         events_root = tmp_path / "events_root"
         events_dir = events_root / "events"
         old = datetime.now(timezone.utc) - timedelta(days=180)
         old_file = _make_events_file(events_dir, "dev-a", old)
-        # Rewrite mtime to NOW (simulating iCloud restore).
+        # Rewrite mtime to NOW (simulating a restore).
         now_ts = time.time()
         os.utime(old_file, (now_ts, now_ts))
         # Sanity: mtime is fresh, but filename says 180 days ago.

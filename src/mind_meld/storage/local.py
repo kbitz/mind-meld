@@ -1,12 +1,11 @@
 """Local folder storage backend for Mind Meld.
 
-Writes encrypted blobs to a local directory synced by iCloud Drive or
-Syncthing. Includes conflict detection for iCloud, Dropbox and Syncthing
-conflicted copies, and tolerates a sync tool that delivers files late and
-replaces them mid-read (Track 87A): foreign names are ignored, and a file
-the caller has seen vanish is retried briefly. Writes route through
-`fsutil.atomic_write_bytes` for crash safety; durability policy is set per
-key prefix:
+Writes encrypted blobs to a local directory synced by Syncthing. Includes
+conflict detection for Syncthing and Dropbox conflicted copies, and tolerates
+a sync tool that delivers files late and replaces them mid-read (Track 87A):
+foreign names are ignored, and a file the caller has seen vanish is retried
+briefly. Writes route through `fsutil.atomic_write_bytes` for crash safety;
+durability policy is set per key prefix:
 
     manifests/  → fsync=True (source of truth; loss = silent un-deletion)
     devices/    → fsync=True (peer discovery; pull and recovery inputs)
@@ -17,7 +16,7 @@ key prefix:
 Conflict-copy detection accepts an optional validator predicate that
 confirms a candidate really IS a semantically valid match for the caller
 (e.g., decrypts as a Mind Meld manifest). Without a validator, a random
-file whose name happens to match the iCloud/Dropbox/Syncthing rename patterns
+file whose name happens to match the Syncthing/Dropbox rename patterns
 would pollute the candidate set — that's fine for some callers (the
 crypto-v2 bootstrap path validates each candidate after the fact via
 `_parse_crypto_init`) and a real problem for others (manifest recovery,
@@ -41,10 +40,6 @@ from pathlib import Path
 from mind_meld import fsutil, safety
 from mind_meld.errors import StorageError, StorageNotFound
 from mind_meld.storage.keys import RETIRED_PREFIX
-
-# iCloud conflict pattern: "filename 2.ext", "filename 3.ext", or
-# extensionless like "mm-crypto-init 2" (no suffix).
-_ICLOUD_CONFLICT_RE = re.compile(r"^(.+?)\s+(\d+)(\.[^.]+)?$")
 
 # Dropbox conflict pattern: "filename (conflicted copy YYYY-MM-DD).ext",
 # or extensionless variant.
@@ -90,24 +85,19 @@ def is_foreign_name(name: str) -> bool:
 
 
 def is_conflict_name(name: str) -> bool:
-    """True when `name` has the shape of an iCloud, Dropbox or Syncthing conflict
+    """True when `name` has the shape of a Syncthing or Dropbox conflict
     copy of some file, whichever one. Used where the original is not known (a
     file in ``devices/`` that is not a device)."""
     return not is_foreign_name(name) and bool(
-        _ICLOUD_CONFLICT_RE.match(name)
-        or _DROPBOX_CONFLICT_RE.match(name)
-        or _SYNCTHING_CONFLICT_RE.match(name)
+        _DROPBOX_CONFLICT_RE.match(name) or _SYNCTHING_CONFLICT_RE.match(name)
     )
 
 
 def is_conflict_of(name: str, stem_base: str, ext: str) -> bool:
-    """True when `name` is an iCloud, Dropbox or Syncthing conflict copy of the
+    """True when `name` is a Syncthing or Dropbox conflict copy of the
     key whose stem is `stem_base` and whose extension (with dot, or "") is `ext`."""
     if is_foreign_name(name):
         return False
-    m = _ICLOUD_CONFLICT_RE.match(name)
-    if m and m.group(1) == stem_base and (m.group(3) or "") == ext:
-        return True
     m = _DROPBOX_CONFLICT_RE.match(name)
     if m and m.group(1) == stem_base and (m.group(2) or "") == ext:
         return True
@@ -167,8 +157,9 @@ class LocalBackend:
 
         Used for bootstrap-once files like mm-crypto-init. Local-only coordination
         (O_CREAT|O_EXCL semantics via os.link) — NOT cross-device coordination.
-        Two Macs writing simultaneously via iCloud will both succeed locally; iCloud
-        reconciles later by renaming one to a conflict copy. Callers that need
+        Two machines writing simultaneously over a synced folder will both
+        succeed locally; Syncthing reconciles later by renaming one to a
+        conflict copy. Callers that need
         cross-device convergence must combine this with conflict-copy scanning and
         deterministic winner selection (see crypto.fetch_crypto_init).
 
@@ -385,14 +376,12 @@ class LocalBackend:
         key: str,
         is_valid: Callable[[Path], bool] | None = None,
     ) -> list[Path]:
-        """Find iCloud/Dropbox/Syncthing-style conflict copies of `key`.
+        """Find Syncthing/Dropbox-style conflict copies of `key`.
 
-        iCloud creates: "manifest.json 2.enc", "manifest.json 3.enc", or
-                       extensionless "mm-crypto-init 2" (no suffix).
-        Dropbox creates: "manifest.json (conflicted copy 2026-03-18).enc"
         Syncthing creates: "manifest.json.sync-conflict-20260318-101010-ABCDEFG.enc"
                        (stacked for a conflict of a conflict; extensionless
                        "mm-crypto-init.sync-conflict-...").
+        Dropbox creates: "manifest.json (conflicted copy 2026-03-18).enc"
 
         A candidate that disappears before validation (Syncthing replacing it)
         is skipped silently; it is gone, not suspicious.

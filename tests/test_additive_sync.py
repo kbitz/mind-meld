@@ -642,7 +642,13 @@ class TestConflictManifestMerge:
         backend.put("manifests/abc/manifest.json.enc", enc)
 
         # Create a corrupt conflict copy
-        conflict = tmp_path / "storage" / "manifests" / "abc" / "manifest.json 2.enc"
+        conflict = (
+            tmp_path
+            / "storage"
+            / "manifests"
+            / "abc"
+            / "manifest.json.sync-conflict-20260101-101010-ABCDEFG.enc"
+        )
         conflict.write_bytes(b"not valid encrypted data")
 
         # Should still return the canonical manifest (status == "ok")
@@ -685,11 +691,23 @@ class TestConflictManifestMerge:
             "files": {},
         }
         enc = encrypt(serialize_manifest(real_manifest), PASSPHRASE, memory_kb=MEMORY_KB)
-        real_conflict = tmp_path / "storage" / "manifests" / "abc" / "manifest.json 2.enc"
+        real_conflict = (
+            tmp_path
+            / "storage"
+            / "manifests"
+            / "abc"
+            / "manifest.json.sync-conflict-20260101-101010-ABCDEFG.enc"
+        )
         real_conflict.write_bytes(enc)
 
         # Also write a BOGUS file matching the same pattern — validator rejects.
-        bogus = tmp_path / "storage" / "manifests" / "abc" / "manifest.json 3.enc"
+        bogus = (
+            tmp_path
+            / "storage"
+            / "manifests"
+            / "abc"
+            / "manifest.json.sync-conflict-20260102-101010-ABCDEFG.enc"
+        )
         bogus.write_bytes(b"not a real manifest")
 
         count = core._cleanup_conflict_copies(backend, "abc", PASSPHRASE, MEMORY_KB)

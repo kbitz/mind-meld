@@ -43,7 +43,7 @@ runner = CliRunner()
 
 def _setup(tmp_path, monkeypatch):
     """Standard fixture: tmp storage + config + crypto-init."""
-    storage = tmp_path / "icloud"
+    storage = tmp_path / "storage"
     storage.mkdir()
     backend = LocalBackend(storage)
     bootstrap_crypto_init(backend, PASSPHRASE, argon2_memory_kb=MEMORY_KB)

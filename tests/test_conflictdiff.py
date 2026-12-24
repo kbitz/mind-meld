@@ -511,7 +511,7 @@ class TestRenderTimeLine:
 
     def test_pulled_label_for_remote_sidecar(self) -> None:
         # The remote sidecar uses "pulled", never "created" -- its birthtime
-        # is the local iCloud-drop time, not the peer's real creation.
+        # is the local pull time, not the peer's real creation.
         line = render_time_line([("modified", 1_700_000_000.0), ("pulled", 1_700_000_000.0)]).plain
         assert "pulled " in line
         assert "created" not in line

@@ -110,7 +110,9 @@ class TestNewerFormats66A:
         canonical = tmp_path / CRYPTO_INIT_KEY
         older = canonical.read_bytes()
         canonical.write_bytes(b"\x03" if canonical_newer else older)
-        (tmp_path / "mm-crypto-init 2").write_bytes(older if canonical_newer else b"\x03")
+        (tmp_path / "mm-crypto-init.sync-conflict-20260101-101010-ABCDEFG").write_bytes(
+            older if canonical_newer else b"\x03"
+        )
         before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
         fetched = fetch_crypto_init(backend)
         assert fetched.status == "corrupt"
@@ -126,7 +128,7 @@ class TestNewerFormats66A:
         tmp_path = tmp_path / "storage"
         backend = LocalBackend(tmp_path)
         backend.put(CRYPTO_INIT_KEY, b"\x03")
-        (tmp_path / "mm-crypto-init 2").write_bytes(b"\x0f")
+        (tmp_path / "mm-crypto-init.sync-conflict-20260101-101010-ABCDEFG").write_bytes(b"\x0f")
         assert fetch_crypto_init(backend).newer_version == 15
 
     @pytest.mark.parametrize("pending_repair", [False, True])
@@ -137,9 +139,11 @@ class TestNewerFormats66A:
         backend = LocalBackend(tmp_path)
         bootstrap_crypto_init(backend, PASSPHRASE, MEMORY_KB)
         if pending_repair:
-            (tmp_path / "mm-crypto-init 2").write_bytes(b"corrupt")
+            (tmp_path / "mm-crypto-init.sync-conflict-20260101-101010-ABCDEFG").write_bytes(
+                b"corrupt"
+            )
         fetched = fetch_crypto_init(backend)
-        (tmp_path / "mm-crypto-init 3").write_bytes(b"\x03")
+        (tmp_path / "mm-crypto-init.sync-conflict-20260102-101010-ABCDEFG").write_bytes(b"\x03")
         before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
         monkeypatch.setattr(backend, "put", lambda *a: pytest.fail("wrote after newer evidence"))
         monkeypatch.setattr(Path, "unlink", lambda *a: pytest.fail("unlinked after newer evidence"))
@@ -161,8 +165,9 @@ class TestNewerFormats66A:
             )
 
         canonical = tmp_path / CRYPTO_INIT_KEY
+        conflict_copy = tmp_path / "mm-crypto-init.sync-conflict-20260101-101010-ABCDEFG"
         backend.put(CRYPTO_INIT_KEY, init_bytes(b"\xff" * 16))
-        (tmp_path / "mm-crypto-init 2").write_bytes(init_bytes(b"\xff" * 16))
+        conflict_copy.write_bytes(init_bytes(b"\xff" * 16))
         fetched = fetch_crypto_init(backend)
         assert fetched.repair_plan is not None
         real = backend.find_conflict_copies
@@ -178,7 +183,7 @@ class TestNewerFormats66A:
         monkeypatch.setattr(backend, "find_conflict_copies", racing)
         crypto.apply_crypto_init_repair(backend, fetched)
         assert canonical.read_bytes() == b"\x03"
-        assert (tmp_path / "mm-crypto-init 2").exists()
+        assert conflict_copy.exists()
 
     def test_current_canonical_replaced_before_repair_changes_nothing(self, tmp_path, monkeypatch):
         tmp_path = tmp_path / "storage"
@@ -194,7 +199,7 @@ class TestNewerFormats66A:
 
         canonical = tmp_path / CRYPTO_INIT_KEY
         backend.put(CRYPTO_INIT_KEY, init_bytes(b"\xff" * 16))
-        conflict = tmp_path / "mm-crypto-init 2"
+        conflict = tmp_path / "mm-crypto-init.sync-conflict-20260101-101010-ABCDEFG"
         conflict.write_bytes(init_bytes(b"\x00" * 16))
         fetched = fetch_crypto_init(backend)
         replacement = init_bytes(b"\xaa" * 16)
@@ -582,7 +587,7 @@ class TestCryptoInit:
             verify_passphrase(wrong_mk, fetch.keycheck_blob)
 
 
-# ── iCloud convergence (canonicalization + deterministic winner) ──────
+# ── Conflict-copy convergence (canonicalization + deterministic winner) ──
 
 
 class TestConflictConvergence:
@@ -598,7 +603,7 @@ class TestConflictConvergence:
         path.write_bytes(blob)
 
     def test_conflict_copy_deterministic_winner(self, tmp_path):
-        """Two mm-crypto-init blobs coexist (canonical + 'mm-crypto-init 2').
+        """Two mm-crypto-init blobs coexist (canonical + Syncthing conflict copy).
 
         fetch_crypto_init picks the lex-smallest root_salt. Repair rewrites
         nothing: the winner lives only in the conflict copy, so that copy stays.
@@ -607,9 +612,10 @@ class TestConflictConvergence:
         backend = LocalBackend(tmp_path)
         salt_higher = bytes([0xFF] * 16)
         salt_lower = bytes([0x00] * 16)
-        # Canonical has the higher salt; "mm-crypto-init 2" has the lower salt.
+        copy_name = f"{CRYPTO_INIT_KEY}.sync-conflict-20260101-101010-ABCDEFG"
+        # Canonical has the higher salt; the conflict copy has the lower salt.
         self._write_raw_init_blob(tmp_path / CRYPTO_INIT_KEY, 1024, salt_higher)
-        self._write_raw_init_blob(tmp_path / f"{CRYPTO_INIT_KEY} 2", 1024, salt_lower)
+        self._write_raw_init_blob(tmp_path / copy_name, 1024, salt_lower)
 
         fetch = fetch_crypto_init(backend)
         assert fetch.status == "ok"
@@ -622,12 +628,12 @@ class TestConflictConvergence:
 
         # Canonical keeps its bytes; the copy holding the winner survives.
         assert (tmp_path / CRYPTO_INIT_KEY).read_bytes()[5:21] == salt_higher
-        assert (tmp_path / f"{CRYPTO_INIT_KEY} 2").read_bytes()[5:21] == salt_lower
+        assert (tmp_path / copy_name).read_bytes()[5:21] == salt_lower
         assert not list(tmp_path.glob("mm-crypto-init.preserved-*"))
 
     def test_syncthing_conflict_copy_is_a_candidate_and_can_win(self, tmp_path):
         """Track 87A: a Syncthing-named mm-crypto-init copy takes part in the winner
-        selection exactly like an iCloud one. (Repairing the fleet is Track 89A's.)"""
+        selection and a read repairs nothing. (Repairing the fleet is Track 89A's.)"""
         crypto.clear_crypto_session()
         backend = LocalBackend(tmp_path)
         salt_higher = bytes([0xFF] * 16)
@@ -653,8 +659,9 @@ class TestConflictConvergence:
         backend = LocalBackend(tmp_path)
         salt_lower = bytes([0x00] * 16)
         salt_third = bytes([0x77] * 16)  # a concurrent racer's write
+        copy_path = tmp_path / f"{CRYPTO_INIT_KEY}.sync-conflict-20260101-101010-ABCDEFG"
         self._write_raw_init_blob(tmp_path / CRYPTO_INIT_KEY, 1024, salt_lower)
-        (tmp_path / f"{CRYPTO_INIT_KEY} 2").write_bytes((tmp_path / CRYPTO_INIT_KEY).read_bytes())
+        copy_path.write_bytes((tmp_path / CRYPTO_INIT_KEY).read_bytes())
 
         fetch = fetch_crypto_init(backend)
         assert crypto.crypto_init_repair_counts(fetch) == {"delete": 1, "preserve": 0}
@@ -679,8 +686,8 @@ class TestConflictConvergence:
         crypto.apply_crypto_init_repair(backend, fetch)
 
         assert (tmp_path / CRYPTO_INIT_KEY).read_bytes()[5:21] == salt_third
-        assert (tmp_path / f"{CRYPTO_INIT_KEY} 2").exists()
-        assert (tmp_path / f"{CRYPTO_INIT_KEY} 2").read_bytes()[5:21] == salt_lower
+        assert copy_path.exists()
+        assert copy_path.read_bytes()[5:21] == salt_lower
 
     def test_counts_exclude_the_canonical_and_never_replace_it(self, tmp_path):
         """crypto_init_repair_counts has no replace_canonical key and counts only
@@ -691,7 +698,9 @@ class TestConflictConvergence:
         salt_lower = bytes([0x00] * 16)
         # Canonical loses (higher salt); the conflict copy wins.
         self._write_raw_init_blob(tmp_path / CRYPTO_INIT_KEY, 1024, salt_higher)
-        self._write_raw_init_blob(tmp_path / f"{CRYPTO_INIT_KEY} 2", 1024, salt_lower)
+        self._write_raw_init_blob(
+            tmp_path / f"{CRYPTO_INIT_KEY}.sync-conflict-20260101-101010-ABCDEFG", 1024, salt_lower
+        )
 
         fetch = fetch_crypto_init(backend)
         counts = crypto.crypto_init_repair_counts(fetch)
@@ -707,7 +716,9 @@ class TestConflictConvergence:
         """
         backend = LocalBackend(tmp_path)
         (tmp_path / CRYPTO_INIT_KEY).write_bytes(b"garbage")
-        (tmp_path / f"{CRYPTO_INIT_KEY} 2").write_bytes(b"also garbage")
+        (tmp_path / f"{CRYPTO_INIT_KEY}.sync-conflict-20260101-101010-ABCDEFG").write_bytes(
+            b"also garbage"
+        )
         assert fetch_crypto_init(backend).status == "corrupt"
 
 
@@ -920,7 +931,7 @@ class TestCryptoInitRepairPreview56A:
     def test_preview_same_winner_no_storage_mutation(self, tmp_path, monkeypatch, canonical):
         backend = LocalBackend(tmp_path)
         writer = TestConflictConvergence()._write_raw_init_blob
-        copy = tmp_path / "mm-crypto-init 2"
+        copy = tmp_path / "mm-crypto-init.sync-conflict-20260101-101010-ABCDEFG"
         writer(copy, MEMORY_KB, b"\x00" * 16)
         if canonical in {"winner", "loser"}:
             if canonical == "winner":
@@ -929,7 +940,7 @@ class TestCryptoInitRepairPreview56A:
                 writer(tmp_path / CRYPTO_INIT_KEY, MEMORY_KB, b"\xff" * 16)
         elif canonical == "corrupt":
             (tmp_path / CRYPTO_INIT_KEY).write_bytes(b"corrupt")
-        unreadable = tmp_path / "mm-crypto-init 3"
+        unreadable = tmp_path / "mm-crypto-init.sync-conflict-20260102-101010-ABCDEFG"
         unreadable.write_bytes(b"unreadable candidate")
         real_read = Path.read_bytes
         real_nofollow = crypto._read_regular_nofollow
@@ -987,9 +998,9 @@ class TestVerifiedRepair60A:
         writer = TestConflictConvergence()._write_raw_init_blob
         canonical = tmp_path / CRYPTO_INIT_KEY
         writer(canonical, MEMORY_KB, b"\x00" * 16)
-        same = tmp_path / "mm-crypto-init 2"
+        same = tmp_path / "mm-crypto-init.sync-conflict-20260101-101010-ABCDEFG"
         same.write_bytes(canonical.read_bytes())
-        distinct = tmp_path / "mm-crypto-init 3"
+        distinct = tmp_path / "mm-crypto-init.sync-conflict-20260102-101010-ABCDEFG"
         writer(distinct, MEMORY_KB, b"\xff" * 16)
         return backend, canonical, same, distinct
 
@@ -1012,7 +1023,11 @@ class TestVerifiedRepair60A:
     def test_late_copies_are_left_alone(self, tmp_path, change):
         backend, _, same, distinct = self._seed(tmp_path)
         fetch = fetch_crypto_init(backend)
-        path = same if change == "replacement" else tmp_path / "mm-crypto-init 4"
+        path = (
+            same
+            if change == "replacement"
+            else tmp_path / "mm-crypto-init.sync-conflict-20260103-101010-ABCDEFG"
+        )
         replacement = b"new bytes arriving after fetch"
         path.write_bytes(replacement)
         crypto.apply_crypto_init_repair(backend, fetch)
@@ -1051,9 +1066,9 @@ class TestVerifiedRepair60A:
         backend = LocalBackend(tmp_path)
         writer = TestConflictConvergence()._write_raw_init_blob
         canonical = tmp_path / CRYPTO_INIT_KEY
-        winner = tmp_path / "mm-crypto-init 2"
+        winner = tmp_path / "mm-crypto-init.sync-conflict-20260101-101010-ABCDEFG"
         writer(winner, MEMORY_KB, b"\x00" * 16)
-        twin = tmp_path / "mm-crypto-init 3"
+        twin = tmp_path / "mm-crypto-init.sync-conflict-20260102-101010-ABCDEFG"
         twin.write_bytes(winner.read_bytes())
         if canonical_state == "winner":
             canonical.write_bytes(winner.read_bytes())
@@ -1079,23 +1094,27 @@ class TestVerifiedRepair60A:
         """Canonical A with copies B and B: neither equals canonical, so both stay."""
         backend = LocalBackend(tmp_path)
         writer = TestConflictConvergence()._write_raw_init_blob
+        copy_a = tmp_path / "mm-crypto-init.sync-conflict-20260101-101010-ABCDEFG"
+        copy_b = tmp_path / "mm-crypto-init.sync-conflict-20260102-101010-ABCDEFG"
         writer(tmp_path / CRYPTO_INIT_KEY, MEMORY_KB, b"\xff" * 16)
-        writer(tmp_path / "mm-crypto-init 2", MEMORY_KB, b"\x00" * 16)
-        (tmp_path / "mm-crypto-init 3").write_bytes((tmp_path / "mm-crypto-init 2").read_bytes())
+        writer(copy_a, MEMORY_KB, b"\x00" * 16)
+        copy_b.write_bytes(copy_a.read_bytes())
         fetch = fetch_crypto_init(backend)
         assert crypto.crypto_init_repair_counts(fetch) == {"delete": 0, "preserve": 2}
         crypto.apply_crypto_init_repair(backend, fetch)
-        assert (tmp_path / "mm-crypto-init 2").exists() and (tmp_path / "mm-crypto-init 3").exists()
+        assert copy_a.exists() and copy_b.exists()
 
     def test_missing_canonical_with_two_identical_copies_removes_nothing(self, tmp_path):
         backend = LocalBackend(tmp_path)
         writer = TestConflictConvergence()._write_raw_init_blob
-        writer(tmp_path / "mm-crypto-init 2", MEMORY_KB, b"\x00" * 16)
-        (tmp_path / "mm-crypto-init 3").write_bytes((tmp_path / "mm-crypto-init 2").read_bytes())
+        copy_a = tmp_path / "mm-crypto-init.sync-conflict-20260101-101010-ABCDEFG"
+        copy_b = tmp_path / "mm-crypto-init.sync-conflict-20260102-101010-ABCDEFG"
+        writer(copy_a, MEMORY_KB, b"\x00" * 16)
+        copy_b.write_bytes(copy_a.read_bytes())
         fetch = fetch_crypto_init(backend)
         assert fetch.status == "ok" and fetch.repair_plan.canonical is None
         crypto.apply_crypto_init_repair(backend, fetch)
-        assert (tmp_path / "mm-crypto-init 2").exists() and (tmp_path / "mm-crypto-init 3").exists()
+        assert copy_a.exists() and copy_b.exists()
         assert not (tmp_path / CRYPTO_INIT_KEY).exists()
 
     def test_winner_bytes_change_aborts_even_without_a_pending_repair(self, tmp_path, monkeypatch):

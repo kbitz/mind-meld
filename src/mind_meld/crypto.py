@@ -395,7 +395,7 @@ class CryptoInitFetch:
 
     status:
         "ok"      — blob present and parsed; fields populated.
-        "missing" — no canonical blob and no iCloud conflict copies. First device.
+        "missing" — no canonical blob and no conflict copies. First device.
         "corrupt" — blob(s) present but failed to parse. Refuse; do not bootstrap.
     """
 

@@ -463,7 +463,7 @@ def _init_crypto_session(
     # Persist via patch_config_on_disk (re-reads raw TOML and merges only
     # the crypto keys) so `_apply_defaults`' in-memory path canonicalization
     # is NOT written back over the user's hand-edited paths. Without this,
-    # a user's `storage.path = "~/Library/..."` silently becomes the resolved
+    # a user's `storage.path = "~/Sync/..."` silently becomes the resolved
     # absolute form on the first run after upgrade, and symlinks get
     # dereferenced (v0.8.8, Track 2B).
     if not local_fp:
@@ -596,7 +596,7 @@ def _fetch_remote_manifest(
     had_any_source = canonical_exists and not canonical_vanished
     conflict_vanished = False
 
-    # Try conflict copies (iCloud/Dropbox/Syncthing)
+    # Try conflict copies (Syncthing/Dropbox)
     for conflict_path in conflict_copies:
         try:
             enc_data = conflict_path.read_bytes()
@@ -2421,14 +2421,14 @@ def _make_manifest_validator(passphrase: str, memory_kb: int) -> Callable[[Path]
 
     Used by find_conflict_copies / delete_conflict_copies in storage/local.py
     to reject bogus siblings (random files whose name happens to match the
-    iCloud or Dropbox rename pattern). Without this, `_fetch_remote_manifest`
+    Syncthing or Dropbox rename pattern). Without this, `_fetch_remote_manifest`
     can spuriously flip status=missing → status=corrupt when the user drops
     a stray file into manifests/<device>/.
 
     Catches the same exception set as _fetch_remote_manifest's inline
     decrypt/deserialize (see cli.py:197) so the definitions of "valid" agree.
     OSError is included to cover TOCTOU (the file disappears mid-read because
-    iCloud sync removed it) — the candidate is simply treated as "not a real
+    Syncthing removed or replaced it) — the candidate is simply treated as "not a real
     conflict" rather than crashing the caller.
     """
 
@@ -2436,7 +2436,7 @@ def _make_manifest_validator(passphrase: str, memory_kb: int) -> Callable[[Path]
         try:
             enc_data = path.read_bytes()
         except OSError:
-            # File vanished mid-scan (iCloud sync race). Treat as "not a
+            # File vanished mid-scan (sync race). Treat as "not a
             # conflict" — caller skips it, next fetch will re-evaluate.
             return False
         # Cheap magic-byte shortcut before paying Argon2. Non-Mind-Meld
@@ -2875,7 +2875,7 @@ def _cleanup_conflict_copies(
     has been successfully used. Never from status, diff, gc, or dry-run.
 
     A validator predicate (decrypt + deserialize_manifest) gates deletion:
-    candidates whose name matches the iCloud/Dropbox rename patterns but
+    candidates whose name matches the Syncthing/Dropbox rename patterns but
     which don't deserialize as Mind Meld manifests are left on disk with
     a stderr warning. Only real manifest conflict copies are removed.
     """

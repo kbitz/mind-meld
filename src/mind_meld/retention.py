@@ -59,7 +59,7 @@ _DELETED_FOLDER_RE = re.compile(r"^(\d{8})-(\d{6})-[0-9a-f]{4}$")
 # are reaped at every `mm gc`. The retention is fleet policy, not per-
 # device opt-in: a stale device's old events would otherwise pin storage
 # forever via tombstone propagation. Reap by FILENAME date (Codex C5,
-# C6) — iCloud restores produce misleading mtimes.
+# C6) — sync or backup restores produce misleading mtimes.
 EVENTS_RETENTION_DAYS = 90
 _EVENTS_FILENAME_DATE_RE = re.compile(r"^(?P<device>.+)-(?P<date>\d{4}-\d{2}-\d{2})\.jsonl$")
 DEFAULT_RETROS_DIR = Path("~/.local/share/mind-meld/retros").expanduser()
@@ -194,10 +194,10 @@ def _sweep_local_tmp_files(
         <root>/data/<my_device_id>/
         <root>/manifests/<my_device_id>/
 
-    Peer subtrees are never touched — the iCloud storage tree is shared
-    across machines but flock only serializes THIS Mac, so a file in
-    another device's subtree might be in the middle of being uploaded
-    by their iCloud daemon. Not our garbage to collect.
+    Peer subtrees are never touched — the synced storage tree is shared
+    across machines but flock only serializes THIS machine, so a file in
+    another device's subtree might be in the middle of being synced
+    by their daemon. Not our garbage to collect.
 
     NOTE: devices/ is intentionally EXCLUDED. It is a flat directory
     shared across machines (no per-device subdir), and tempfile.mkstemp
@@ -279,7 +279,7 @@ def _gc_old_event_files(
     of the deleted day file.
 
     Reap by filename date (``<device>-YYYY-MM-DD.jsonl``), NOT mtime —
-    iCloud restores can rewrite mtimes back to "now" while the filename
+    sync or backup restores can rewrite mtimes back to "now" while the filename
     date is intrinsic to the event-day boundary.
 
     Path resolution: from ``get_sources(config)`` so user-customized

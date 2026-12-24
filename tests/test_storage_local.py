@@ -23,6 +23,9 @@ def _always_invalid(_: Path) -> bool:
     return False
 
 
+STAMP = "sync-conflict-20260101-101010-ABCDEFG"
+
+
 def test_retirement_writer_uses_platform_full_flush_on_both_descriptors(tmp_path, monkeypatch):
     flushed = []
 
@@ -212,28 +215,37 @@ class TestConflictDetection:
         )
         assert conflicts == []
 
-    def test_find_icloud_conflicts(self, backend):
+    def test_icloud_numbered_copies_are_not_matched(self, backend):
+        """iCloud Drive 'name 2.ext' / 'name 2' copies are no longer recognized."""
         backend.put("manifests/abc/manifest.json.enc", b"original")
-        conflict_path = backend.root / "manifests" / "abc" / "manifest.json 2.enc"
-        conflict_path.write_bytes(b"conflict")
+        manifest_dup = backend.root / "manifests" / "abc" / "manifest.json 2.enc"
+        manifest_dup.write_bytes(b"not a conflict")
 
-        conflicts = backend.find_conflict_copies(
-            "manifests/abc/manifest.json.enc",
-            _always_valid,
-        )
-        assert len(conflicts) == 1
+        backend.put("mm-crypto-init", b"canonical")
+        header_dup = backend.root / "mm-crypto-init 2"
+        header_dup.write_bytes(b"not a conflict")
 
-    def test_find_multiple_icloud_conflicts(self, backend):
-        backend.put("manifests/abc/manifest.json.enc", b"original")
-        for i in range(2, 5):
-            path = backend.root / "manifests" / "abc" / f"manifest.json {i}.enc"
-            path.write_bytes(f"conflict {i}".encode())
+        backend.put("devices/abc.json", b"{}")
+        device_dup = backend.root / "devices" / "abc 2.json"
+        device_dup.write_bytes(b"{}")
 
-        conflicts = backend.find_conflict_copies(
-            "manifests/abc/manifest.json.enc",
-            _always_valid,
-        )
-        assert len(conflicts) == 3
+        assert not storage_local.is_conflict_name("manifest.json 2.enc")
+        assert not storage_local.is_conflict_name("mm-crypto-init 2")
+        assert not storage_local.is_conflict_name("abc 2.json")
+        assert not storage_local.is_conflict_of("manifest.json 2.enc", "manifest.json", ".enc")
+        assert not storage_local.is_conflict_of("mm-crypto-init 2", "mm-crypto-init", "")
+        assert not storage_local.is_conflict_of("abc 2.json", "abc", ".json")
+
+        assert backend.find_conflict_copies("manifests/abc/manifest.json.enc", _always_valid) == []
+        assert backend.find_conflict_copies("mm-crypto-init") == []
+        assert backend.find_conflict_copies("devices/abc.json") == []
+
+        assert backend.delete_conflict_copies("manifests/abc/manifest.json.enc", _always_valid) == 0
+        assert backend.delete_conflict_copies("mm-crypto-init") == 0
+        assert backend.delete_conflict_copies("devices/abc.json") == 0
+        assert manifest_dup.exists()
+        assert header_dup.exists()
+        assert device_dup.exists()
 
     def test_find_dropbox_conflicts(self, backend):
         backend.put("manifests/abc/manifest.json.enc", b"original")
@@ -249,8 +261,8 @@ class TestConflictDetection:
 
     def test_delete_conflicts(self, backend):
         backend.put("manifests/abc/manifest.json.enc", b"original")
-        icloud = backend.root / "manifests" / "abc" / "manifest.json 2.enc"
-        icloud.write_bytes(b"icloud conflict")
+        syncthing = backend.root / "manifests" / "abc" / f"manifest.json.{STAMP}.enc"
+        syncthing.write_bytes(b"syncthing conflict")
         dropbox = (
             backend.root / "manifests" / "abc" / "manifest.json (conflicted copy 2026-03-18).enc"
         )
@@ -261,7 +273,7 @@ class TestConflictDetection:
             _always_valid,
         )
         assert count == 2
-        assert not icloud.exists()
+        assert not syncthing.exists()
         assert not dropbox.exists()
 
 
@@ -343,7 +355,7 @@ class TestPutExclusive:
 
 
 class TestExtensionlessConflictRegex:
-    """iCloud conflict detection for files without an extension (e.g. mm-crypto-init).
+    """Syncthing/Dropbox conflict detection for files without an extension (e.g. mm-crypto-init).
 
     No predicate passed — crypto-v2 bootstrap validates candidates itself
     after find returns."""
@@ -351,20 +363,6 @@ class TestExtensionlessConflictRegex:
     @pytest.fixture
     def backend(self, tmp_path):
         return LocalBackend(tmp_path / "storage")
-
-    def test_find_extensionless_icloud_conflict(self, backend):
-        backend.put("mm-crypto-init", b"canonical")
-        (backend.root / "mm-crypto-init 2").write_bytes(b"conflict")
-        conflicts = backend.find_conflict_copies("mm-crypto-init")
-        assert len(conflicts) == 1
-        assert conflicts[0].name == "mm-crypto-init 2"
-
-    def test_find_multiple_extensionless_icloud_conflicts(self, backend):
-        backend.put("mm-crypto-init", b"canonical")
-        for i in (2, 3, 5):
-            (backend.root / f"mm-crypto-init {i}").write_bytes(b"conflict")
-        conflicts = backend.find_conflict_copies("mm-crypto-init")
-        assert len(conflicts) == 3
 
     def test_find_extensionless_dropbox_conflict(self, backend):
         backend.put("mm-crypto-init", b"canonical")
@@ -374,27 +372,27 @@ class TestExtensionlessConflictRegex:
 
     def test_delete_extensionless_conflicts(self, backend):
         backend.put("mm-crypto-init", b"canonical")
-        (backend.root / "mm-crypto-init 2").write_bytes(b"a")
-        (backend.root / "mm-crypto-init 3").write_bytes(b"b")
+        (backend.root / f"mm-crypto-init.{STAMP}").write_bytes(b"a")
+        (backend.root / "mm-crypto-init.sync-conflict-20260102-111111-ABCDEFG").write_bytes(b"b")
         count = backend.delete_conflict_copies("mm-crypto-init")
         assert count == 2
         assert backend.exists("mm-crypto-init")
 
     def test_extensionless_does_not_match_extension_file(self, backend):
-        """A file named 'mm-crypto-init 2.txt' is NOT a conflict copy of 'mm-crypto-init'."""
+        """A file named 'mm-crypto-init.<STAMP>.txt' is NOT a conflict copy of 'mm-crypto-init'."""
         backend.put("mm-crypto-init", b"canonical")
-        (backend.root / "mm-crypto-init 2.txt").write_bytes(b"unrelated")
+        (backend.root / f"mm-crypto-init.{STAMP}.txt").write_bytes(b"unrelated")
         conflicts = backend.find_conflict_copies("mm-crypto-init")
         assert conflicts == []
 
     def test_extension_file_still_requires_matching_ext(self, backend):
-        """Regression: 'manifest.json 2.enc' still matches, 'manifest.json 2' doesn't."""
+        """Regression: 'manifest.json.<STAMP>.enc' matches, 'manifest.json.<STAMP>' doesn't."""
         backend.put("manifests/abc/manifest.json.enc", b"x")
-        (backend.root / "manifests" / "abc" / "manifest.json 2.enc").write_bytes(b"y")
-        (backend.root / "manifests" / "abc" / "manifest.json 2").write_bytes(b"z")
+        (backend.root / "manifests" / "abc" / f"manifest.json.{STAMP}.enc").write_bytes(b"y")
+        (backend.root / "manifests" / "abc" / f"manifest.json.{STAMP}").write_bytes(b"z")
         conflicts = backend.find_conflict_copies("manifests/abc/manifest.json.enc")
         assert len(conflicts) == 1
-        assert conflicts[0].name == "manifest.json 2.enc"
+        assert conflicts[0].name == f"manifest.json.{STAMP}.enc"
 
 
 class TestPredicateBehavior:
@@ -411,7 +409,7 @@ class TestPredicateBehavior:
     def test_no_predicate_accepts_all_candidates(self, backend):
         """Omitting the predicate returns every regex-matching sibling."""
         backend.put("manifests/abc/manifest.json.enc", b"original")
-        bogus = backend.root / "manifests" / "abc" / "manifest.json 2.enc"
+        bogus = backend.root / "manifests" / "abc" / f"manifest.json.{STAMP}.enc"
         bogus.write_bytes(b"random bytes")
 
         conflicts = backend.find_conflict_copies("manifests/abc/manifest.json.enc")
@@ -419,7 +417,7 @@ class TestPredicateBehavior:
 
     def test_predicate_false_rejects_all(self, backend):
         backend.put("manifests/abc/manifest.json.enc", b"original")
-        bogus = backend.root / "manifests" / "abc" / "manifest.json 2.enc"
+        bogus = backend.root / "manifests" / "abc" / f"manifest.json.{STAMP}.enc"
         bogus.write_bytes(b"not a real conflict")
 
         conflicts = backend.find_conflict_copies(
@@ -431,7 +429,7 @@ class TestPredicateBehavior:
 
     def test_predicate_exception_treated_as_false(self, backend, capsys):
         backend.put("manifests/abc/manifest.json.enc", b"original")
-        bogus = backend.root / "manifests" / "abc" / "manifest.json 2.enc"
+        bogus = backend.root / "manifests" / "abc" / f"manifest.json.{STAMP}.enc"
         bogus.write_bytes(b"suspect")
 
         def exploding(_: Path) -> bool:
@@ -448,9 +446,14 @@ class TestPredicateBehavior:
 
     def test_delete_only_removes_predicate_approved(self, backend):
         backend.put("manifests/abc/manifest.json.enc", b"original")
-        legit = backend.root / "manifests" / "abc" / "manifest.json 2.enc"
+        legit = backend.root / "manifests" / "abc" / f"manifest.json.{STAMP}.enc"
         legit.write_bytes(b"legit conflict")
-        bogus = backend.root / "manifests" / "abc" / "manifest.json 3.enc"
+        bogus = (
+            backend.root
+            / "manifests"
+            / "abc"
+            / "manifest.json.sync-conflict-20260102-111111-ABCDEFG.enc"
+        )
         bogus.write_bytes(b"bogus file")
 
         def selective(p: Path) -> bool:
@@ -478,7 +481,7 @@ class TestPredicateBehavior:
 
     def test_adversarial_wrong_extension_not_matched(self, backend):
         backend.put("manifests/abc/manifest.json.enc", b"original")
-        wrong_ext = backend.root / "manifests" / "abc" / "manifest.json 2.txt"
+        wrong_ext = backend.root / "manifests" / "abc" / f"manifest.json.{STAMP}.txt"
         wrong_ext.write_bytes(b"not encrypted")
 
         conflicts = backend.find_conflict_copies(
@@ -488,7 +491,7 @@ class TestPredicateBehavior:
         assert conflicts == []
 
     def test_adversarial_non_numeric_middle_not_matched(self, backend):
-        """'manifest.json foo.enc' does not match (middle must be a number)."""
+        """'manifest.json foo.enc' does not match any conflict pattern."""
         backend.put("manifests/abc/manifest.json.enc", b"original")
         weird = backend.root / "manifests" / "abc" / "manifest.json foo.enc"
         weird.write_bytes(b"weird")
@@ -506,7 +509,7 @@ _NESTED_OSC_BEL = "\x1b\x1b[31m]52;c;ZXZpbA==\x07"
 _DROPBOX_OSC = f"manifest.json (conflicted copy 2026-03-18{_OSC_BEL}).enc"
 _DROPBOX_NESTED = f"manifest.json (conflicted copy 2026-03-18{_NESTED_OSC_BEL}).enc"
 _DROPBOX_CONTROLS = "manifest.json (conflicted copy 2026-03-18\x07\x08\x7f).enc"
-_ICLOUD_LF = "manifest.json\n2.enc"
+_DROPBOX_LF = "manifest.json\n(conflicted copy 2026-03-18).enc"
 
 
 def _assert_single_plain_warning(err: str, *sentinels: str) -> None:
@@ -538,7 +541,7 @@ class TestRejectedFilenameWarnings:
 
     @pytest.mark.parametrize(
         "name",
-        [_DROPBOX_OSC, _DROPBOX_NESTED, _DROPBOX_CONTROLS, _ICLOUD_LF],
+        [_DROPBOX_OSC, _DROPBOX_NESTED, _DROPBOX_CONTROLS, _DROPBOX_LF],
     )
     def test_false_validator_warns_safely_and_preserves_file(self, backend, capsys, name):
         payload = b"rejected-bytes"
@@ -614,8 +617,8 @@ class TestRejectedFilenameWarnings:
     def test_mixed_candidates_continue_and_keep_original_paths(self, backend, capsys):
         backend.put("manifests/abc/manifest.json.enc", b"original")
         parent = backend.root / "manifests" / "abc"
-        legit = parent / "manifest.json 2.enc"
-        rejected = parent / "manifest.json 3.enc"
+        legit = parent / f"manifest.json.{STAMP}.enc"
+        rejected = parent / "manifest.json.sync-conflict-20260102-111111-ABCDEFG.enc"
         raising = parent / "manifest.json (conflicted copy 2026-03-18).enc"
         legit.write_bytes(b"legit conflict")
         rejected.write_bytes(b"bogus file")
@@ -635,7 +638,7 @@ class TestRejectedFilenameWarnings:
         captured = capsys.readouterr()
         assert len(seen) == 3
         assert {p.name for p in seen} == {legit.name, rejected.name, raising.name}
-        assert [p.name for p in conflicts] == ["manifest.json 2.enc"]
+        assert [p.name for p in conflicts] == [legit.name]
         assert any(p is conflicts[0] for p in seen)
         assert conflicts[0] == legit
         assert legit.read_bytes() == b"legit conflict"
@@ -662,9 +665,6 @@ class TestRejectedFilenameWarnings:
         assert "dir" in captured.err
         assert conflicts == []
         assert sibling.exists()
-
-
-STAMP = "sync-conflict-20260101-101010-ABCDEFG"
 
 
 class TestSyncthingNames:
@@ -879,3 +879,16 @@ class TestVanishedReads:
         with pytest.raises(StorageNotFound) as caught:
             folder.get(keys[0], expected=True)
         assert caught.value.vanished is True
+
+
+def test_source_tree_has_no_icloud_references():
+    """Regression guard: no Python source file under src/mind_meld/ mentions iCloud Drive."""
+    src_root = Path(storage_local.__file__).resolve().parents[1]
+    forbidden = ("icloud", "clouddocs", "mobile documents")
+    hits: list[str] = []
+    for py_file in sorted(src_root.rglob("*.py")):
+        lower = py_file.read_text(encoding="utf-8").lower()
+        for needle in forbidden:
+            if needle in lower:
+                hits.append(f"{py_file.relative_to(src_root)}: {needle!r}")
+    assert hits == []

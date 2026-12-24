@@ -584,7 +584,7 @@ def _resolve_interactive_loop(
     None disables attribution -- legacy callers and unit tests can pass
     ``None`` (or omit the arg) and get an "(unknown peer)" annotation.
     Cache hoisted at the loop entry so a multi-conflict walk doesn't N+1
-    on iCloud cold-cache reads.
+    on storage reads.
 
     ``sources_by_name`` maps source name -> source config, used by the
     ``(p)romote`` branch to warn when a promoted file would land outside the

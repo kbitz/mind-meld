@@ -40,8 +40,8 @@ DEVICES_WRITE_LOCK = Path.home() / ".config" / "mind-meld" / "devices-write.lock
 
 
 # Brief retry budget on lock contention. The critical section is one
-# storage GET + one storage PUT (typically <100ms on local FS, longer on
-# iCloud cold-cache), so total acquire wait stays well under 1 second.
+# storage GET + one storage PUT (typically <100ms on local FS, longer under
+# contention), so total acquire wait stays well under 1 second.
 _LOCK_RETRY_INTERVALS_S: tuple[float, ...] = (0.05, 0.1, 0.2, 0.4)
 
 
@@ -112,8 +112,8 @@ def register_device(
     is preserved.
 
     Uses `LocalBackend.put_exclusive` (atomic os.link with EEXIST detection)
-    so the create-only invariant holds even when iCloud `.icloud` placeholder
-    state hides the existing entry from `backend.exists()` (Group 7 preflight
+    so the create-only invariant holds even when a concurrent sync or process
+    creates the entry after `backend.exists()` returns False (Group 7 preflight
     D8 + codex outside-voice finding #6).
 
     Does NOT seed `last_seen` at registration; `last_seen` means "time of
@@ -316,8 +316,8 @@ def inventory_devices(backend: LocalBackend, *, strict: bool = False) -> DeviceI
 
     A file counts as a device only when its name is that device's key
     (``devices/<id>.json`` holding ``device_id == <id>``). Everything else is
-    foreign and never refuses a pull: a Syncthing conflict copy or an iCloud
-    ``<id> 2.json`` would otherwise list the same device twice.
+    foreign and never refuses a pull: a Syncthing conflict copy or a misnamed
+    file would otherwise list the same device twice.
     """
     inventory = DeviceInventory()
     keys = (

@@ -37,7 +37,7 @@ runner = CliRunner()
 
 def _mk(tmp_path, monkeypatch):
     """Standard setup: storage + crypto init + config + isolated sidecar."""
-    storage = tmp_path / "icloud"
+    storage = tmp_path / "storage"
     storage.mkdir()
     backend = LocalBackend(storage)
     bootstrap_crypto_init(backend, PASSPHRASE, argon2_memory_kb=MEMORY_KB)
@@ -201,7 +201,7 @@ def test_recover_reconciles_real_crypto_conflict_copy(tmp_path, monkeypatch):
     storage, backend = _mk(tmp_path, monkeypatch)
     _plant_corrupt_manifest(backend)
     canonical = storage / "mm-crypto-init"
-    duplicate = storage / "mm-crypto-init 2"
+    duplicate = storage / "mm-crypto-init.sync-conflict-20260101-101010-ABCDEFG"
     duplicate.write_bytes(canonical.read_bytes())
 
     result = runner.invoke(app, ["recover", "--abandon-manifest", "--yes"])
@@ -216,7 +216,7 @@ def test_quarantine_unit_read_then_atomic_write_then_unlink(tmp_path, monkeypatc
     """_quarantine_corrupt_manifest moves src → dst atomically. The dst
     exists and has the original bytes; the src no longer exists."""
     assert "backend" not in inspect.signature(_quarantine_corrupt_manifest).parameters
-    storage = tmp_path / "icloud"
+    storage = tmp_path / "storage"
     storage.mkdir()
     backend = LocalBackend(storage)
     original = b"corrupt-manifest-bytes-here"
@@ -234,7 +234,7 @@ def test_quarantine_unit_read_then_atomic_write_then_unlink(tmp_path, monkeypatc
 def test_quarantine_collision_picks_unique_name(tmp_path, monkeypatch):
     """If a prior quarantine file occupies the primary name, a secondary
     name with random suffix is selected."""
-    storage = tmp_path / "icloud"
+    storage = tmp_path / "storage"
     storage.mkdir()
     backend = LocalBackend(storage)
     backend.put("manifests/mac-a/manifest.json.enc", b"new-corrupt")
@@ -255,7 +255,7 @@ def test_quarantine_collision_picks_unique_name(tmp_path, monkeypatch):
 
 
 def test_quarantine_raises_when_src_missing(tmp_path):
-    storage = tmp_path / "icloud"
+    storage = tmp_path / "storage"
     storage.mkdir()
     with pytest.raises(FileNotFoundError):
         _quarantine_corrupt_manifest(storage, "nope")

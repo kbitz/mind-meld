@@ -872,7 +872,7 @@ never warn.
 A valid empty manifest is distinct and can collect own orphans. Own corrupt or
 newer-format metadata refuses in apply and preview (`Run: mm update` for
 newer-format, `Run: mm push` for corrupt or conflict-copies-only). So does an own manifest held
-only by conflict copies (iCloud, Dropbox or Syncthing) because the canonical is absent or unreadable
+only by conflict copies (Syncthing or Dropbox) because the canonical is absent or unreadable
 (`ManifestFetch.conflict_copies_only`): an older copy alone is an incomplete
 reference set, and no peer reference masks it any more. The refusal's `mm push`
 remedy works without a content change: push treats that state like a corrupt
@@ -1914,9 +1914,8 @@ the device table and `mm diag`. *Foreign*: any dot-prefixed component
 (`.syncthing.<name>.tmp`, `.stfolder`, `.stversions/`, `.DS_Store`) or a
 `~syncthing~` name. `list_keys` never returns a foreign key and does not descend
 into a foreign directory; `list_foreign_keys` returns them for diag. *Conflict
-copies* are iCloud (`name 2.ext`), Dropbox (`(conflicted copy ...)`) and
-Syncthing (`<stem>.sync-conflict-YYYYMMDD-HHMMSS[-<7 chars>]<ext>`, stacked, or
-extensionless like `mm-crypto-init.sync-conflict-...`). `mm-crypto-init.preserved-*`
+copies* are Syncthing (`<stem>.sync-conflict-YYYYMMDD-HHMMSS[-<7 chars>]<ext>`, stacked, or
+extensionless like `mm-crypto-init.sync-conflict-...`) and Dropbox (`(conflicted copy ...)`). `mm-crypto-init.preserved-*`
 (written by releases before Track 89A, never by this one) never matches. A candidate that disappears before validation is skipped silently.
 
 **`LocalBackend.get(key, *, expected=False)`** opens the file directly (no
@@ -2008,7 +2007,7 @@ delivering N files. Run: mm pull`, or countless form) is appended by
 `cli._sync_failure` includes the pending observation in its error details
 and keeps the repair command last. An initial
 probe with an unreachable, unauthorized or unconfigured API or `no-folder`
-(for example, iCloud Drive) adds no delivery output. `mm autopull` prints
+(for example, a folder not managed by Syncthing) adds no delivery output. `mm autopull` prints
 nothing for pending delivery and adds `delivering_detail` to the breadcrumb
 on success. `mm status` surfaces live pending delivery in
 `_status_verdict(syncthing_pending=)` (after `left_out`, before `peers_overdue`).
@@ -2152,7 +2151,7 @@ one input instead of the age of the merge.
 
 A per-source `_ApplyReporter` owns outcomes, byte accounting, deferred-bump invalidation, and touched parents. Each file starts with `begin`; every publication site (write, merge, fast-forward, sidecar, inline keep-remote and inline LCS merge) calls `published` immediately after successful `atomic_write_bytes`, before mtime restore, cleanup, or output. Publication and normal return must agree; different words raise `RuntimeError`. Unchanged/skipped/failed and `kept` (a deduplicated conflict) returns are recorded at the boundary if nothing was published. The reporter also owns the pull ledger settlement for each recorded word (conflicts.md, "The pull rule"); a deletion is recorded by `_run_deletions` as `deleted` and is not an apply of an incoming file. No disk reconcile: matching bytes cannot prove this attempt wrote them. Direct helper calls default to diagnostics without a ledger.
 
-Every apply failure uses `_warn_apply_failure`, on stderr in quiet and interactive modes. `_download_and_apply` calls `reporter.begin` before its pre-apply checks and reports a bad blob key, a blob read error, a decrypt failure, a path outside the source root and a content-check mismatch through `_ApplyReporter.failed`; no apply-failure cause prints on stdout or only under `--verbose`. A blob read error passes `remedy=""` because its errno describes the sync folder, not the destination. Interactive progress is constructed with `redirect_stderr=False` so those lines stay on the real stderr while the widget runs. Every dynamic field uses `safety.safe_terminal_str` to enforce one physical line, including device/source/path, operation, preservation text, and exception. Errno comes from the exception or its cause (atomic writes wrap OSError in StorageError). The actual first existing non-directory ancestor is named as a folder/file conflict with the peer. `_print_apply_warning` swallows only output `OSError`. A contained exception after publication preserves the outcome and prints a notice naming the publication and failed follow-up; stale-sidecar cleanup warnings and unreadable-sidecar scan warnings use the same non-raising printer. Directory creation is one component at a time so a later mkdir failure still registers every directory that landed. iCloud/Dropbox/Syncthing manifest conflict-copy cleanup waits until that device had no contained apply failures or waiting files.
+Every apply failure uses `_warn_apply_failure`, on stderr in quiet and interactive modes. `_download_and_apply` calls `reporter.begin` before its pre-apply checks and reports a bad blob key, a blob read error, a decrypt failure, a path outside the source root and a content-check mismatch through `_ApplyReporter.failed`; no apply-failure cause prints on stdout or only under `--verbose`. A blob read error passes `remedy=""` because its errno describes the sync folder, not the destination. Interactive progress is constructed with `redirect_stderr=False` so those lines stay on the real stderr while the widget runs. Every dynamic field uses `safety.safe_terminal_str` to enforce one physical line, including device/source/path, operation, preservation text, and exception. Errno comes from the exception or its cause (atomic writes wrap OSError in StorageError). The actual first existing non-directory ancestor is named as a folder/file conflict with the peer. `_print_apply_warning` swallows only output `OSError`. A contained exception after publication preserves the outcome and prints a notice naming the publication and failed follow-up; stale-sidecar cleanup warnings and unreadable-sidecar scan warnings use the same non-raising printer. Directory creation is one component at a time so a later mkdir failure still registers every directory that landed. Syncthing/Dropbox manifest conflict-copy cleanup waits until that device had no contained apply failures or waiting files.
 
 `_pull_core` sets `in_flight` before calling the source and clears it after bookkeeping. Aggregate accounting is separate from `_record_source_bookkeeping`; history and sync-log attempts are tracked so recovery never replays already attempted writes. On `BaseException`, partial outcomes are counted once, `_fsync_touched_parents` runs first (its warnings assigned to the enclosing summary), bookkeeping runs under an `(Exception, SystemExit)` guard, and the original exception is re-raised. On an in-flight exception, `_pull_core`, `_attended_pull` and `push` still stop the spinner before the summary or tail; on normal completion `_pull_core` pauses around `_print_pull_summary` and `_sync_outcome` owns final teardown. A summary or progress teardown failure cannot replace an in-flight exception; a summary failure on normal completion still propagates. Deferred inline bumps drain only in the normal try path.
 
