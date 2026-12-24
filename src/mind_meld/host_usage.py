@@ -24,9 +24,9 @@ Inclusive extractors therefore emit disjoint buckets via
 cache_create``). Do **not** normalize in ``_add_usage``: that is where
 readers converge, and subtracting ``cache_read`` from an already-disjoint
 bucket (Claude; historically OpenCode) would clamp real billable
-tokens to zero. Keep this boundary in any future extraction; see
-"Share host-reader filesystem resume primitives only after measuring
-duplication cost" in ``docs/roadmap-future.md``. Malformed inclusive counters
+tokens to zero. Keep this boundary in any future extraction; share
+host-reader filesystem resume primitives only after measuring duplication
+cost. Malformed inclusive counters
 (``cache_read + cache_create > input``) raise ``_ReadFailure("malformed")``
 so Track 31A isolates that reader.
 
@@ -686,9 +686,8 @@ def _normalize_inclusive_usage(usage: Usage) -> Usage:
     that reader for the capture.
 
     Never call this on an already-disjoint bucket. A second normalization
-    would destroy the valid ``cache_read > input`` shape. See "Share host-reader
-    filesystem resume primitives only after measuring duplication cost" in
-    ``docs/roadmap-future.md`` before extracting shared reader code.
+    would destroy the valid ``cache_read > input`` shape. Measure duplication
+    cost before extracting shared host-reader filesystem resume primitives.
     """
     return dict(
         zip(TOKEN_FIELDS, _normalize_inclusive_counters(tuple(usage[key] for key in TOKEN_FIELDS)))
@@ -2521,8 +2520,8 @@ def _aggregate(entries: Any) -> HostUsageBuckets:
 
     Grok contributes pre-deduped, disjoint ``turns``; Codex contributes
     cumulative ``states`` that must be deduped HERE, across files. Do not
-    normalize the Grok turns again. See "Share host-reader filesystem resume
-    primitives only after measuring duplication cost" in ``docs/roadmap-future.md``.
+    normalize the Grok turns again. Share host-reader filesystem resume
+    primitives only after measuring duplication cost.
 
     **Why Codex dedup cannot live in the per-file walk.** A rollout file is not
     the unit of accounting. Measured on a real corpus: 195 ``turn_id`` values

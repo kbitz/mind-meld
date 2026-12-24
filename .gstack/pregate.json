@@ -6,7 +6,6 @@
     ".github/workflows/ci.yml": [
       "tests/test_docs_routing.py"
     ],
-    "docs/roadmap-future.md": [],
     "docs/SPEC.md": [],
     "tests/fixtures/cli_surface_1_x.json": [],
     "tests/fixtures/host_sessions/agy/CONTRACT.md": [

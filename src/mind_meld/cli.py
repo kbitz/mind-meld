@@ -3233,7 +3233,7 @@ def _push_core(
     # the remote manifest succeeded, so peers still have a path to recovery).
     # Warn on both paths: without the sidecar, future corruption recovery
     # on THIS device can only rely on peers -- silently degrading that path
-    # defeats the TODOS #1 guarantee.
+    # weakens local corrupt-manifest recovery durability.
     try:
         sidecar.write(local_manifest)
     except (OSError, StorageError) as e:

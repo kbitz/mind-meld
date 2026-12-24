@@ -9,7 +9,7 @@ have grepped the table, got ZERO hits, read no invariant doc, and edited the
 conflict dispatch blind. That is the exact population Group 17 is: five agents,
 each opening one of the new modules.
 
-`docs/ROADMAP.md` Track 18A notes every pinned LINE number in the invariant docs
+Track 18A notes every pinned LINE number in the invariant docs
 has already drifted at least once. This is the durable answer: cite symbols, and
 make CI prove the citations resolve.
 
@@ -51,10 +51,10 @@ def test_claude_md_is_a_symlink_to_agents_md() -> None:
     assert CLAUDE_MD.resolve() == (ROOT / "AGENTS.md").resolve()
 
 
-def test_agents_md_preserves_routing_entrypoint_and_parallelism_cap() -> None:
+def test_agents_md_preserves_routing_and_planning_entrypoints() -> None:
     text = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
-    assert "<!-- roadmap:parallelism_cap=8 -->" in text
     assert "[docs/invariants/README.md](docs/invariants/README.md)" in text
+    assert "[docs/planning.md](docs/planning.md)" in text
 
 
 def test_agents_md_stays_inside_the_project_doc_budget() -> None:
@@ -154,14 +154,13 @@ def _heading_anchors_in(source: str) -> frozenset[str]:
     return frozenset(anchors)
 
 
-# Generator-owned or frozen files (ROADMAP, roadmap-future/shipped, PROGRESS,
-# TODOS drain records) stay link TARGETS but are not checked as sources: their
-# repair would be a hand edit /roadmap forbids.
+# Active documentation whose relative links and heading anchors must resolve.
 _LINK_DOCS = sorted(
     [
         "AGENTS.md",
         "README.md",
         "SPEC.md",
+        "docs/planning.md",
         *(str(p.relative_to(ROOT)) for p in (ROOT / "docs" / "invariants").glob("*.md")),
         *(str(p.relative_to(ROOT)) for p in (ROOT / "docs" / "designs").glob("*.md")),
     ]
@@ -683,53 +682,6 @@ def test_routing_citation_resolves() -> None:
     assert broken == [], "\n".join(broken)
 
 
-def test_todos_inbox_keeps_its_heading() -> None:
-    """The roadmap drain reads this heading. A rename hides new inbox items."""
-    todos = (ROOT / "docs/TODOS.md").read_text(encoding="utf-8")
-    assert any(line.strip() == "## Unprocessed" for line in todos.splitlines())
-
-
-def test_every_changelog_version_has_a_progress_row() -> None:
-    """Every released version appears in docs/PROGRESS.md.
-
-    Fourth occurrence of this gap: v0.11.24 and v0.11.27 are already named in
-    docs/invariants/auto-upgrade.md, and v0.12.12 and v0.12.18 were found
-    missing during Track 16A. The v0.11.24 design tried to auto-append the
-    row from `release.yml` via
-    `git push`, which branch protection rejects on every release where the row
-    was not already in the PR -- so the workflow is not the place to fix this.
-
-    A test is: the row goes in the SAME PR as the pyproject + CHANGELOG bump,
-    and CI fails the PR if it does not. That is the durable fix the
-    PROGRESS-row convention in docs/invariants/auto-upgrade.md asks for, and
-    it costs nothing at release time.
-    """
-    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-    progress = (ROOT / "docs/PROGRESS.md").read_text(encoding="utf-8")
-
-    released = re.findall(r"^## \[(\d+\.\d+\.\d+(?:\.\d+)?)\]", changelog, re.M)
-    assert len(released) > 20, "CHANGELOG parse found suspiciously few releases"
-
-    charted = set(re.findall(r"^\|\s*(\d+\.\d+\.\d+(?:\.\d+)?)\s*\|", progress, re.M))
-
-    # Enforced from 0.11.0 forward. Running this gate for the first time turned
-    # up nine OLDER gaps too -- 0.10.3, 0.10.2, 0.10.0, 0.9.6, 0.9.5, 0.8.8,
-    # 0.8.7, 0.8.6, 0.1.0 -- so the problem is considerably older than the two
-    # occurrences auto-upgrade.md names. They are listed here rather than silently
-    # excluded: backfilling pre-0.11 prose is a separate call, and the point of
-    # this gate is to stop the RECURRENCE, not to relitigate history.
-    def _key(v: str) -> tuple[int, ...]:
-        return tuple(int(part) for part in v.split("."))
-
-    baseline = (0, 11, 0)
-    missing = [v for v in released if v not in charted and _key(v) >= baseline]
-    assert missing == [], (
-        f"CHANGELOG has {missing} with no docs/PROGRESS.md row. Add the row in "
-        f"the same PR as the version bump — release.yml cannot push it to a "
-        f"protected branch, which is why the v0.11.24 auto-append design failed."
-    )
-
-
 def _string_constants(node: ast.AST) -> list[str]:
     """Literal string pieces inside a call argument (incl. f-string constants)."""
     out: list[str] = []
@@ -951,7 +903,7 @@ def test_attended_push_contract_on_live_surfaces() -> None:
     ]
     for path in paths:
         assert "capture-usage" not in (ROOT / path).read_text(), path
-    # CHANGELOG, PROGRESS and roadmap-shipped deliberately retain historical commands.
+    # CHANGELOG deliberately retains historical commands.
     for path in ["README.md", "SPEC.md", "AGENTS.md", "docs/invariants/events-retro.md"]:
         flat = " ".join((ROOT / path).read_text().split())
         assert "content sync succeeded regardless of capture outcome" in flat.lower(), path
@@ -1235,15 +1187,11 @@ def test_bin_check_exists_and_is_executable() -> None:
 
 
 def test_agents_md_testing_names_bin_check() -> None:
-    """Root-cause pin for the eight bare-pytest verify: fields.
+    """AGENTS.md ## Testing must point agents at ./bin/check, not bare pytest.
 
-    AGENTS.md ## Testing said ``Run: pytest tests/``. /roadmap's card template
-    has no verify: field, so the drafting agent copies this documented command
-    on every regeneration (at 620ae1e all 10 lines were bare pytest). Without
-    this assertion the doc drifts back and the next regen silently undoes
-    Track 37A. Do not police ROADMAP.md's verify: strings — that file is
-    regenerated wholesale by a generator with no such field, so that would
-    be a tripwire on normal output.
+    AGENTS.md ## Testing previously said ``Run: pytest tests/``. Without this
+    assertion the doc can drift back and undo Track 37A's verification
+    entrypoint.
     """
     text = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
     assert "## Testing" in text
@@ -1251,12 +1199,10 @@ def test_agents_md_testing_names_bin_check() -> None:
     end = text.index("## CI", start)
     section = text[start:end]
     assert "./bin/check" in section, (
-        "AGENTS.md ## Testing must name ./bin/check — that is the command "
-        "the next /roadmap regeneration will copy into every verify: field"
+        "AGENTS.md ## Testing must name ./bin/check as the test entrypoint"
     )
     assert "pytest tests/" not in section, (
-        "AGENTS.md ## Testing still documents bare `pytest tests/`, which is "
-        "how the eight unrunnable verify: fields were authored"
+        "AGENTS.md ## Testing still documents bare `pytest tests/` instead of ./bin/check"
     )
 
 
