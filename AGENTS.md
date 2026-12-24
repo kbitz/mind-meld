@@ -7,7 +7,7 @@ Mind Meld (`mm`) — CLI that keeps one person's AI coding-agent context (Claude
 Python 3.11+, typer, cryptography, argon2-cffi, keyring, secretstorage (Linux), rich, packaging.
 
 ## Key Principles
-- Single local-folder backend, with no API server. The default is `~/Sync/mind-meld`. Preserve configured paths, including iCloud on Macs that have yet to move.
+- Single local-folder backend, with no API server. The default is `~/Sync/mind-meld`. Preserve configured paths.
 - **End-to-end encryption is mandatory.** All synced manifests, artifacts, and allowlisted context are AES-256-GCM encrypted client-side before touching storage.
 - **Scoped sync.** Built-in sources are allowlisted; session databases, credentials, and whole-file settings stay local.
 - **Truth-based manifests.** Complete snapshots propagate deletions automatically (with 30-day local recovery copies); SHA-256 diffing transfers only changed, gzip-compressed blobs (format 0x02).

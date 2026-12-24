@@ -589,7 +589,7 @@ class TestInitWiring:
             lambda *, dry_run=False, allow_mutate=True, explicit=False, may_create: (),
         )
 
-        storage = tmp_path / "icloud"
+        storage = tmp_path / "storage"
         # storage path, device name, passphrase x2, claude=Y, all other sources=n
         stdin = f"{storage}\nMac A\npw123\npw123\nY\nn\nn\nn\nn\nn\nn\n"
         result = runner.invoke(app, ["init", "--new-fleet"], input=stdin)
@@ -641,7 +641,7 @@ class TestInitWiring:
             lambda: [{"name": "claude", "path": str(claude_dir), "type": "claude"}],
         )
 
-        storage = tmp_path / "icloud"
+        storage = tmp_path / "storage"
         stdin = f"{storage}\nMac A\npw123\npw123\n"
         result = CliRunner().invoke(app, ["init", "--new-fleet"], input=stdin)
 
@@ -669,7 +669,7 @@ class TestInitWiring:
             lambda _config, _sources, device_id: backfill_calls.append(device_id),
         )
 
-        storage = tmp_path / "icloud"
+        storage = tmp_path / "storage"
         stdin = f"{storage}\nMac A\npw123\npw123\nY\nn\nn\nn\nn\nn\nn\n"
         result = runner.invoke(app, ["init", "--new-fleet"], input=stdin)
 
@@ -731,7 +731,7 @@ class TestEventsDirIsolation:
         real_dir = Path.home() / ".local" / "share" / "mind-meld" / "events"
         before = set(real_dir.glob("*.jsonl")) if real_dir.is_dir() else set()
 
-        storage = tmp_path / "icloud"
+        storage = tmp_path / "storage"
         stdin = f"{storage}\nMac A\npw123\npw123\nY\nn\nn\nn\nn\nn\nn\n"
         result = runner.invoke(app, ["init", "--new-fleet"], input=stdin)
         assert result.exit_code == 0, result.output

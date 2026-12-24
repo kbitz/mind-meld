@@ -1,4 +1,4 @@
-"""Integration tests for moving a machine from iCloud Drive to Syncthing (Track 120A)."""
+"""Integration tests for joining a fresh fleet with prior-fleet history (Track 120A)."""
 
 from __future__ import annotations
 
@@ -85,7 +85,7 @@ def _make_phase1_config(
 
 
 @pytest.mark.parametrize("scenario", ["moved-first", "fresh"])
-def test_machine_with_icloud_history_joins_fresh_fleet_without_losing_files(
+def test_machine_with_prior_fleet_history_joins_fresh_fleet_without_losing_files(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario: str
 ) -> None:
     """Track 120A: a machine with populated state.db and unpushed local edits joins
@@ -97,7 +97,7 @@ def test_machine_with_icloud_history_joins_fresh_fleet_without_losing_files(
     t_local = now - 2 * day
     t_peer_newer = now - 1 * day
 
-    icloud_dir = tmp_path / "icloud"
+    old_fleet_dir = tmp_path / "old-fleet"
     sync_dir = tmp_path / "sync"
     claude_a = tmp_path / "machine_a" / ".claude"
     claude_b = tmp_path / "machine_b" / ".claude"
@@ -108,14 +108,14 @@ def test_machine_with_icloud_history_joins_fresh_fleet_without_losing_files(
     config_a = tmp_path / "config_a.toml"
     config_b = tmp_path / "config_b.toml"
 
-    # Phase 1: populate the iCloud-era store and sync Mac A <-> Mac B so Mac A's
+    # Phase 1: populate the prior-fleet store and sync Mac A <-> Mac B so Mac A's
     # state.db has peer_base and held seen_version rows for every shared file.
-    icloud_backend = LocalBackend(icloud_dir)
-    bootstrap_crypto_init(icloud_backend, PASSPHRASE, argon2_memory_kb=MEMORY_KB)
-    register_device(icloud_backend, "dev-a", "Mac A")
-    register_device(icloud_backend, "dev-b", "Mac B")
-    _make_phase1_config(config_a, icloud_dir, claude_a, "dev-a", "Mac A")
-    _make_phase1_config(config_b, icloud_dir, claude_b, "dev-b", "Mac B")
+    old_fleet_backend = LocalBackend(old_fleet_dir)
+    bootstrap_crypto_init(old_fleet_backend, PASSPHRASE, argon2_memory_kb=MEMORY_KB)
+    register_device(old_fleet_backend, "dev-a", "Mac A")
+    register_device(old_fleet_backend, "dev-b", "Mac B")
+    _make_phase1_config(config_a, old_fleet_dir, claude_a, "dev-a", "Mac A")
+    _make_phase1_config(config_b, old_fleet_dir, claude_b, "dev-b", "Mac B")
 
     for name in SHARED_FILES:
         _write_at(memory_a / name, _v0_bytes(name), t0)
@@ -191,7 +191,7 @@ def test_machine_with_icloud_history_joins_fresh_fleet_without_losing_files(
     res = runner.invoke(app, ["push"])
     assert res.exit_code == 0, res.output
 
-    # Mac A, still pointed at the iCloud folder, makes local edits that were never pushed.
+    # Mac A, still pointed at the prior-fleet folder, makes local edits that were never pushed.
     _write_at(memory_a / "local_edit.md", b"mac a edit on local_edit\n", t_local)
     _write_at(memory_a / "both_changed.md", b"mac a edit on both_changed\n", t_local)
     _write_at(memory_a / "local_newer.md", b"mac a edit on local_newer\n", t_local)
@@ -202,9 +202,9 @@ def test_machine_with_icloud_history_joins_fresh_fleet_without_losing_files(
     )
     _write_at(memory_a / "local_only.md", b"mac a local only file\n", t_local)
 
-    # Phase 3: snapshot Mac A's Claude files and the iCloud store, then join the new fleet.
+    # Phase 3: snapshot Mac A's Claude files and the prior-fleet store, then join the new fleet.
     claude_a_snapshot = _snapshot_tree(claude_a, ignore_names={".mind-meld-anchor"})
-    icloud_snapshot = _snapshot_tree(icloud_dir)
+    old_fleet_snapshot = _snapshot_tree(old_fleet_dir)
     assert len(claude_a_snapshot) == 8
 
     monkeypatch.setattr(config_module, "CONFIG_PATH", config_a)
@@ -260,5 +260,5 @@ def test_machine_with_icloud_history_joins_fresh_fleet_without_losing_files(
     assert "deleted" not in join_res.output.lower()
     assert not statedb.deleted_copies_dir().exists()
 
-    # 5. The iCloud-era store is byte-identical before and after the join.
-    assert _snapshot_tree(icloud_dir) == icloud_snapshot
+    # 5. The prior-fleet store is byte-identical before and after the join.
+    assert _snapshot_tree(old_fleet_dir) == old_fleet_snapshot

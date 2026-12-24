@@ -78,7 +78,6 @@ def synthetic_account_home(monkeypatch, tmp_path):
 
 _STATE_ROOTS = (
     ".config/mind-meld",
-    "Library/Mobile Documents/com~apple~CloudDocs/mind-meld",
     "Sync/mind-meld",
     ".local/share/mind-meld",
     ".claude",
@@ -93,7 +92,6 @@ _STATE_ROOTS = (
 )
 _STATE_ROOT_IDS = (
     "config",
-    "icloud",
     "syncthing",
     "events",
     "claude",

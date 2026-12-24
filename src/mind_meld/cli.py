@@ -2002,7 +2002,7 @@ def _ensure_device_registered(
     carries no `last_seen` until the first successful push completes,
     so a brief race against a concurrent init is benign.
 
-    On register failure (transient iCloud StorageError), emit a stderr
+    On register failure (transient StorageError), emit a stderr
     breadcrumb before re-raising. The breadcrumb is load-bearing for
     autopush, whose generic `except Exception` would otherwise swallow
     the failure and silently no-op every push — `mm: warning:` matches
@@ -4876,8 +4876,8 @@ def resolve(
             core._print_outcome(outputstyle._outcome_line("resolve", "no conflict files"))
             return
         # Cache the device list ONCE -- N-conflict walks would otherwise hit
-        # storage N times to attribute the REMOTE side, and iCloud cold-cache
-        # reads can spike to multi-second per call.
+        # storage N times to attribute the REMOTE side, adding unnecessary
+        # storage reads on every conflict.
         devices = list_devices(backend)
         sources_by_name = {s["name"]: s for s in resolveflow._conflict_sources(config)}
         _, failed = resolveflow._resolve_interactive_loop(hits, devices, sources_by_name)

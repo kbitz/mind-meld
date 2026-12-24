@@ -4358,9 +4358,11 @@ class TestGCSafety:
         current = hashlib.sha256(b"current-only reference").hexdigest()
         self._store_manifest(backend, "dev-a", (older,))
         key = storage_keys.manifest_key("dev-a")
-        # Older iCloud conflict copies still load; the current canonical does not.
-        for n in range(2, 2 + copies):
-            path = backend.root / Path(key).with_name(f"manifest.json {n}.enc")
+        # Older conflict copies still load; the current canonical does not.
+        for n in range(1, 1 + copies):
+            path = backend.root / Path(key).with_name(
+                f"manifest.json.sync-conflict-2026010{n}-101010-ABCDEFG.enc"
+            )
             path.write_bytes(backend.get(key))
         if canonical == "absent":
             backend.delete(key)
@@ -4400,7 +4402,10 @@ class TestGCSafety:
         # The older copy also lists copy_only; the readable canonical dropped it.
         self._store_manifest(backend, "dev-a", (canon, copy_only))
         key = storage_keys.manifest_key("dev-a")
-        (backend.root / Path(key).with_name("manifest.json 2.enc")).write_bytes(backend.get(key))
+        (
+            backend.root
+            / Path(key).with_name("manifest.json.sync-conflict-20260101-101010-ABCDEFG.enc")
+        ).write_bytes(backend.get(key))
         self._store_manifest(backend, "dev-a", (canon,))
         blobs = {storage_keys.blob_key("dev-a", sha): sha.encode() for sha in (canon, copy_only)}
         orphan_key = storage_keys.blob_key("dev-a", orphan)
@@ -4442,7 +4447,9 @@ class TestGCSafety:
         pushed = runner.invoke(app, ["push"])
         assert pushed.exit_code == 0, pushed.output
         key = storage_keys.manifest_key("dev-a")
-        conflict = backend.root / Path(key).with_name("manifest.json 2.enc")
+        conflict = backend.root / Path(key).with_name(
+            "manifest.json.sync-conflict-20260101-101010-ABCDEFG.enc"
+        )
         conflict.write_bytes(backend.get(key))
         if canonical == "absent":
             backend.delete(key)
@@ -4486,7 +4493,10 @@ class TestGCSafety:
         assert runner.invoke(app, ["push"]).exit_code == 0
         tombstone = "claude:projects/-Users-user-myapp/memory/gone.md"
         assert tombstone in cli_module.sidecar.read("dev-a")["tombstones"]
-        (backend.root / Path(key).with_name("manifest.json 2.enc")).write_bytes(older)
+        (
+            backend.root
+            / Path(key).with_name("manifest.json.sync-conflict-20260101-101010-ABCDEFG.enc")
+        ).write_bytes(older)
         if canonical == "absent":
             backend.delete(key)
         else:
@@ -4516,7 +4526,10 @@ class TestGCSafety:
         # Lost with the canonical; the project then becomes a frozen checkout.
         backend.delete(storage_keys.blob_key("dev-a", late_sha))
         make_git_checkout(env["claude"] / "projects/-Users-user-myapp")
-        (backend.root / Path(key).with_name("manifest.json 2.enc")).write_bytes(older)
+        (
+            backend.root
+            / Path(key).with_name("manifest.json.sync-conflict-20260101-101010-ABCDEFG.enc")
+        ).write_bytes(older)
         backend.put(key, b"\x02" + b"unreadable current manifest" * 4)
         healed = runner.invoke(app, ["push"])
         assert healed.exit_code == 0, healed.output
@@ -4791,7 +4804,7 @@ class TestAutoCommands:
         (Function renamed from `_save_and_register` to `_register_and_save`
         in Track 5D / v0.9.4 when the order swapped to register-first.)"""
         config_path = tmp_path / "config.toml"
-        storage = tmp_path / "icloud"
+        storage = tmp_path / "storage"
         monkeypatch.setattr("mind_meld.config.CONFIG_PATH", config_path)
 
         # Force store_passphrase_in_keyring to leak a non-KeyringError.
@@ -5526,7 +5539,7 @@ class TestInitFlow:
         """Fresh storage: init prompts twice, bootstraps mm-crypto-init."""
 
         cfg_path = self._setup_monkeypatch(tmp_path, monkeypatch)
-        storage = tmp_path / "icloud"
+        storage = tmp_path / "storage"
 
         # Inputs: storage path, device name, passphrase, confirm passphrase,
         # then per-source prompts (claude Y, all others n) — we
@@ -5551,7 +5564,7 @@ class TestInitFlow:
         gstack only. mm-events auto-includes (mm-internal infrastructure)."""
 
         cfg_path = self._setup_monkeypatch(tmp_path, monkeypatch)
-        storage = tmp_path / "icloud"
+        storage = tmp_path / "storage"
 
         # Decline claude, accept gstack, decline the other sources.
         stdin = f"{storage}\nMac A\npw123\npw123\nn\nY\nn\nn\nn\nn\nn\n"
@@ -5575,7 +5588,7 @@ class TestInitFlow:
         claude, mm-events, gstack."""
 
         cfg_path = self._setup_monkeypatch(tmp_path, monkeypatch)
-        storage = tmp_path / "icloud"
+        storage = tmp_path / "storage"
 
         stdin = f"{storage}\nMac A\npw123\npw123\nY\nY\nn\nn\nn\nn\nn\n"
         result = runner.invoke(app, ["init", "--new-fleet"], input=stdin)
@@ -5594,7 +5607,7 @@ class TestInitFlow:
         """Passphrases don't match → abort, no state written."""
 
         cfg_path = self._setup_monkeypatch(tmp_path, monkeypatch)
-        storage = tmp_path / "icloud"
+        storage = tmp_path / "storage"
 
         stdin = f"{storage}\nMac A\npw123\npw456\n"
         result = runner.invoke(app, ["init", "--new-fleet"], input=stdin)
@@ -5610,7 +5623,7 @@ class TestInitFlow:
         """Existing mm-crypto-init: init prompts once, verifies keycheck."""
 
         cfg_path = self._setup_monkeypatch(tmp_path, monkeypatch)
-        storage = tmp_path / "icloud"
+        storage = tmp_path / "storage"
         storage.mkdir()
 
         # Pre-seed storage with mm-crypto-init bootstrapped at MEMORY_KB.
@@ -5648,7 +5661,7 @@ class TestInitReInitGuard:
         return cfg
 
     def _populated(self, tmp_path):
-        storage = tmp_path / "icloud"
+        storage = tmp_path / "storage"
         storage.mkdir()
         backend = LocalBackend(storage)
         bootstrap_crypto_init(backend, "pw-shared", argon2_memory_kb=MEMORY_KB)
@@ -5680,7 +5693,7 @@ class TestInitReInitGuard:
         plain init stops without offering to mint a header."""
 
         self._setup(tmp_path, monkeypatch)
-        storage = tmp_path / "icloud"
+        storage = tmp_path / "storage"
         storage.mkdir()
         backend = LocalBackend(storage)
         backend.put(
@@ -7070,7 +7083,9 @@ def test_conflict_only_repair_does_not_count_restored_usage_167a(
     pushed = runner.invoke(app, ["push"])
     assert pushed.exit_code == 0 and "usage published" in pushed.stdout, pushed.output
     prior = cli_module._mm_events_files(_accepted(capture61))
-    conflict = backend.root / Path(key).with_name("manifest.json 2.enc")
+    conflict = backend.root / Path(key).with_name(
+        "manifest.json.sync-conflict-20260101-101010-ABCDEFG.enc"
+    )
     conflict.write_bytes(stale_copy)
     backend.delete(key)
     fetched = core._fetch_remote_manifest(backend, "dev-a", PASSPHRASE, MEMORY_KB)
@@ -9129,7 +9144,7 @@ class TestHeldFiles75A:
 
         if recovery == "conflict-copies-only":
             conflict = env["backend"].root / Path(env["manifest_key"]).with_name(
-                "manifest.json 2.enc"
+                "manifest.json.sync-conflict-20260101-101010-ABCDEFG.enc"
             )
             conflict.write_bytes(env["backend"].get(env["manifest_key"]))
         env["backend"].put(env["manifest_key"], b"not a manifest")
@@ -11782,7 +11797,7 @@ class TestPushPreviewNoMutation56A:
         if no_op:
             _preview_tree(env["events"].parent, pin=True)
             _seed_preview_prior(env)
-        copy = env["backend"].root / "mm-crypto-init 2"
+        copy = env["backend"].root / "mm-crypto-init.sync-conflict-20260101-101010-ABCDEFG"
         copy.write_bytes(env["backend"].get("mm-crypto-init"))
         result = env["invoke"]()
         _assert_preview_complete(result)
@@ -11796,7 +11811,9 @@ class TestPushPreviewNoMutation56A:
         env = push_preview56
         env["config"]["sync"]["sources"] = []
         save_config(env["config"], env["config_path"])
-        (env["backend"].root / "mm-crypto-init 2").write_bytes(env["backend"].get("mm-crypto-init"))
+        (env["backend"].root / "mm-crypto-init.sync-conflict-20260101-101010-ABCDEFG").write_bytes(
+            env["backend"].get("mm-crypto-init")
+        )
         result = env["invoke"]()
         _assert_preview_complete(result)
         assert "no sync sources found" in result.output
@@ -11931,7 +11948,7 @@ class TestPushPreviewNoMutation56A:
         # no_claim=real Syncthing propagation or owner recovery execution.
         env = push_preview56
         canonical = env["backend"].root / "mm-crypto-init"
-        copy = env["backend"].root / "mm-crypto-init 2"
+        copy = env["backend"].root / "mm-crypto-init.sync-conflict-20260101-101010-ABCDEFG"
         raw = canonical.read_bytes()
         canonical.rename(copy)
         result = env["invoke"]()
@@ -11957,7 +11974,9 @@ class TestPushPreviewNoMutation56A:
             crypto_module._encrypt_with_master_key(crypto_module._KEYCHECK_PLAINTEXT, key),
         )
         if pending_repair:
-            (env["backend"].root / "mm-crypto-init 2").write_bytes(blob)
+            (
+                env["backend"].root / "mm-crypto-init.sync-conflict-20260101-101010-ABCDEFG"
+            ).write_bytes(blob)
         else:
             env["backend"].put("mm-crypto-init", blob)
         result = env["invoke"]()
@@ -12000,8 +12019,12 @@ class TestPushPreviewNoMutation56A:
             crypto_module._encrypt_with_master_key(crypto_module._KEYCHECK_PLAINTEXT, key),
         )
         if pending_repair:
-            (env["backend"].root / "mm-crypto-init 2").write_bytes(blob)
-            (env["backend"].root / "mm-crypto-init 3").write_bytes(b"unreadable junk")
+            (
+                env["backend"].root / "mm-crypto-init.sync-conflict-20260101-101010-ABCDEFG"
+            ).write_bytes(blob)
+            (
+                env["backend"].root / "mm-crypto-init.sync-conflict-20260102-101010-ABCDEFG"
+            ).write_bytes(b"unreadable junk")
         else:
             env["backend"].put("mm-crypto-init", blob)
         result = runner.invoke(app, [command])
@@ -12050,7 +12073,7 @@ class TestPushPreviewNoMutation56A:
         env["events"].rmdir()
         env["cache"].update(last_seen_self_version="0.0.1", latest_version="99.0.0")
         env["upgrade"].CACHE_PATH.write_text(json.dumps(env["cache"]))
-        copy = env["backend"].root / "mm-crypto-init 2"
+        copy = env["backend"].root / "mm-crypto-init.sync-conflict-20260101-101010-ABCDEFG"
         copy.write_bytes(env["backend"].get("mm-crypto-init"))
         _assert_preview_complete(env["invoke"]())
         assert "root_salt_fp" not in tomllib.loads(env["config_path"].read_text())["crypto"]
@@ -12349,9 +12372,9 @@ def _seed_crypto_lineages60(env):
     backend = env["backend"]
     canonical = backend.root / "mm-crypto-init"
     canonical.write_bytes(blob(b"\x00" * 16))
-    identical = backend.root / "mm-crypto-init 2"
+    identical = backend.root / "mm-crypto-init.sync-conflict-20260101-101010-ABCDEFG"
     identical.write_bytes(canonical.read_bytes())
-    distinct = backend.root / "mm-crypto-init 3"
+    distinct = backend.root / "mm-crypto-init.sync-conflict-20260102-101010-ABCDEFG"
     distinct.write_bytes(blob(b"\xff" * 16))
     env["config"]["crypto"]["root_salt_fp"] = crypto_module.root_salt_fingerprint(b"\x00" * 16)
     save_config(env["config"], env["config_path"])
@@ -12359,7 +12382,10 @@ def _seed_crypto_lineages60(env):
 
 
 class TestNewerStorage66A:
-    @pytest.mark.parametrize("copy_name", ["mm-crypto-init", "mm-crypto-init 2"])
+    @pytest.mark.parametrize(
+        "copy_name",
+        ["mm-crypto-init", "mm-crypto-init.sync-conflict-20260101-101010-ABCDEFG"],
+    )
     @pytest.mark.parametrize(
         "command", ["push", "pull", "gc", "autopush", "autopull", "status", "diff", "recapture"]
     )
@@ -12371,7 +12397,9 @@ class TestNewerStorage66A:
         older = backend.get("mm-crypto-init")
         (backend.root / copy_name).write_bytes(b"\x03")
         if copy_name == "mm-crypto-init":
-            (backend.root / "mm-crypto-init 2").write_bytes(older)
+            (backend.root / "mm-crypto-init.sync-conflict-20260101-101010-ABCDEFG").write_bytes(
+                older
+            )
         before = _preview_tree(backend.root)
         monkeypatch.setattr(
             cli_module.core, "_fetch_remote_manifest", lambda *a, **kw: pytest.fail("read manifest")
@@ -12448,7 +12476,9 @@ class TestNewerStorage66A:
         original = crypto_module.apply_crypto_init_repair
 
         def arrive(backend, fetch):
-            (backend.root / "mm-crypto-init 2").write_bytes(b"\x03")
+            (backend.root / "mm-crypto-init.sync-conflict-20260101-101010-ABCDEFG").write_bytes(
+                b"\x03"
+            )
             return original(backend, fetch)
 
         monkeypatch.setattr(crypto_module, "apply_crypto_init_repair", arrive)
@@ -12534,9 +12564,11 @@ class TestNewerStorage66A:
         )
         if shape == "older-sibling":
             backend.put(key, b"\x04")
-            (parent / "manifest.json 2.enc").write_bytes(older)
+            (parent / "manifest.json.sync-conflict-20260101-101010-ABCDEFG.enc").write_bytes(older)
         else:
-            (parent / "manifest.json 2.enc").write_bytes(b"\x04")
+            (parent / "manifest.json.sync-conflict-20260101-101010-ABCDEFG.enc").write_bytes(
+                b"\x04"
+            )
         blob = storage_keys.blob_key(owner, "b" * 64)
         backend.put(blob, b"\x03newer-only")
         own_orphan = storage_keys.blob_key("dev-a", "e" * 64)
@@ -12582,7 +12614,7 @@ class TestNewerStorage66A:
             MEMORY_KB,
         )
         backend.put(key, older)
-        (parent / "manifest.json 2.enc").write_bytes(older)
+        (parent / "manifest.json.sync-conflict-20260101-101010-ABCDEFG.enc").write_bytes(older)
         blob = storage_keys.blob_key("dev-a", "c" * 64)
         backend.put(blob, b"newer-only")
         reads = {"n": 0}
@@ -12623,7 +12655,7 @@ class TestNewerStorage66A:
             PASSPHRASE,
             MEMORY_KB,
         )
-        conflict = parent / "manifest.json 2.enc"
+        conflict = parent / "manifest.json.sync-conflict-20260101-101010-ABCDEFG.enc"
         conflict.write_bytes(current)
         reads = 0
         original = Path.read_bytes
@@ -14198,8 +14230,10 @@ def test_merged_conflict_copy_tombstone_inside_a_checkout_does_not_wedge_push(ca
     stale = capture61["backend"].get(key)
     (root / "proj" / "x.md").unlink()
     assert runner.invoke(app, ["push"]).exit_code == 0
-    # An iCloud conflict copy carries the stale entry next to the tombstone.
-    copy = capture61["backend"].root / key.replace("manifest.json.enc", "manifest.json 2.enc")
+    # A Syncthing conflict copy carries the stale entry next to the tombstone.
+    copy = capture61["backend"].root / key.replace(
+        "manifest.json.enc", "manifest.json.sync-conflict-20260101-101010-ABCDEFG.enc"
+    )
     copy.write_bytes(stale)
     make_git_checkout(root / "proj")
     (root / "proj" / "x.md").write_text("recreated inside the checkout")
@@ -15705,7 +15739,10 @@ def test_sync78_real_push_accepted_grammar(status77, monkeypatch, verbose, chang
     else:
         backend = env["backend"]
         key = storage_keys.manifest_key("dev-a")
-        (backend.root / Path(key).with_name("manifest.json 2.enc")).write_bytes(backend.get(key))
+        (
+            backend.root
+            / Path(key).with_name("manifest.json.sync-conflict-20260101-101010-ABCDEFG.enc")
+        ).write_bytes(backend.get(key))
         backend.delete(key)
         expected = "Push: manifest repaired."
     result = runner.invoke(app, ["push", *(["--verbose"] if verbose else [])])

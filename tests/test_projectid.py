@@ -1433,7 +1433,12 @@ def test_a_0x03_canonical_beside_a_0x02_copy_reads_the_canonical(mac):
         old_plain = json.dumps(local_manifest({f"projects/{folder}/memory/old.md": "7"})).encode()
         old_plain = json.dumps({**json.loads(old_plain), "device_id": mac.device_id}).encode()
         copy = crypto.encrypt_manifest(old_plain, PASSPHRASE, MEMORY_KB, wire_names=False)
-    (Path(mac.store) / "manifests" / mac.device_id / "manifest.json 2.enc").write_bytes(copy)
+    (
+        Path(mac.store)
+        / "manifests"
+        / mac.device_id
+        / "manifest.json.sync-conflict-20260101-101010-ABCDEFG.enc"
+    ).write_bytes(copy)
     with mac.on():
         fetch = core._fetch_remote_manifest(backend, mac.device_id, PASSPHRASE, MEMORY_KB)
     assert fetch.is_ok and not fetch.conflict_copies_only
@@ -1448,7 +1453,7 @@ def test_a_0x03_copy_alone_is_readable_and_a_0x04_manifest_is_a_newer_format(mac
     backend = LocalBackend(mac.store)
     path = Path(mac.store) / manifest_key(mac.device_id)
     raw = path.read_bytes()
-    copy = path.with_name("manifest.json 2.enc")
+    copy = path.with_name("manifest.json.sync-conflict-20260101-101010-ABCDEFG.enc")
     copy.write_bytes(raw)
     path.unlink()
     with mac.on():
@@ -2007,7 +2012,7 @@ def test_sidecar_recovery_after_a_remote_change_mints_nothing_even_with_conflict
     git_config = mac.fs_root / "Users/user/Dev/widgets/.git/config"
     git_config.write_text(git_config.read_text().replace("acme/widgets", "acme/renamed"))
     path = Path(mac.store) / manifest_key(mac.device_id)
-    copy = path.with_name("manifest.json 2.enc")
+    copy = path.with_name("manifest.json.sync-conflict-20260101-101010-ABCDEFG.enc")
     copy.write_bytes(path.read_bytes())  # a valid conflict copy beside the canonical
     path.write_bytes(b"corrupt")
     mac.push()
@@ -2081,7 +2086,9 @@ def test_a_push_recovered_from_conflict_copies_only_stays_marked(mac):
     mac.memory(mac.folder_for("/Users/user/Dev/widgets"), "a.md", "x\n")
     mac.push()
     path = Path(mac.store) / manifest_key(mac.device_id)
-    path.with_name("manifest.json 2.enc").write_bytes(path.read_bytes())
+    path.with_name("manifest.json.sync-conflict-20260101-101010-ABCDEFG.enc").write_bytes(
+        path.read_bytes()
+    )
     path.unlink()
     mac.push()
     assert (
@@ -2424,7 +2431,9 @@ def test_a_peers_stale_0x02_copy_keeps_no_old_form_row(mac, linux):
     stale = (Path(mac.store) / manifest_key(mac.device_id)).read_bytes()
     assert mac.push() is not None
     copy = Path(mac.store) / manifest_key(mac.device_id)
-    copy.with_name(copy.name.replace(".enc", " 2.enc")).write_bytes(stale)
+    copy.with_name(
+        copy.name.replace(".enc", ".sync-conflict-20260101-101010-ABCDEFG.enc")
+    ).write_bytes(stale)
     assert mac.first_byte() == crypto.MANIFEST_FORMAT_VERSION
     assert linux.pull().old_form_peers == []
     assert "until it publishes" not in linux.cli("status").output
@@ -3048,7 +3057,9 @@ def test_a_pull_keeps_the_conflict_copy_that_alone_names_unplaced_memory(mac, li
     mac.push()
     canonical = Path(mac.store) / manifest_key(mac.device_id)
     older = _republish_without(mac, WIRE)
-    copy = canonical.with_name(canonical.name.replace(".enc", " 2.enc"))
+    copy = canonical.with_name(
+        canonical.name.replace(".enc", ".sync-conflict-20260101-101010-ABCDEFG.enc")
+    )
     copy.write_bytes(older)
 
     (linux.claude / "projects" / "-home-user-other").mkdir(parents=True)
@@ -3071,7 +3082,9 @@ def test_a_pull_of_another_source_keeps_that_conflict_copy_too(mac, linux):
     mac.push()
     canonical = Path(mac.store) / manifest_key(mac.device_id)
     older = _republish_without(mac, WIRE)
-    copy = canonical.with_name(canonical.name.replace(".enc", " 2.enc"))
+    copy = canonical.with_name(
+        canonical.name.replace(".enc", ".sync-conflict-20260101-101010-ABCDEFG.enc")
+    )
     copy.write_bytes(older)
     other_notes = linux.home / "notes-src"
     other_notes.mkdir()
@@ -3087,7 +3100,9 @@ def test_a_pull_still_cleans_a_conflict_copy_when_nothing_is_withheld(mac, linux
     mac.memory("-Users-user-loose", "t.md", "applies\n")
     mac.push()
     canonical = Path(mac.store) / manifest_key(mac.device_id)
-    copy = canonical.with_name(canonical.name.replace(".enc", " 2.enc"))
+    copy = canonical.with_name(
+        canonical.name.replace(".enc", ".sync-conflict-20260101-101010-ABCDEFG.enc")
+    )
     copy.write_bytes(canonical.read_bytes())
     linux.pull()
     assert (linux.claude / "projects/-home-user-loose/memory/t.md").exists()
@@ -3166,7 +3181,9 @@ def test_conflict_copy_retention_is_per_device(tmp_path, store, mac, linux):
     copies = []
     for machine in (mac, other):
         canonical = Path(store) / manifest_key(machine.device_id)
-        copy = canonical.with_name(canonical.name.replace(".enc", " 2.enc"))
+        copy = canonical.with_name(
+            canonical.name.replace(".enc", ".sync-conflict-20260101-101010-ABCDEFG.enc")
+        )
         copy.write_bytes(canonical.read_bytes())
         copies.append(copy)
     (linux.claude / "projects" / "-home-user-mine").mkdir(parents=True)
@@ -4620,7 +4637,9 @@ def test_a_recovered_or_merged_anchored_prior_never_mints_new_records(mac, recov
     (source / "d/second.md").unlink()
     canonical = Path(mac.store) / manifest_key(mac.device_id)
     if recovery != "corrupt":
-        canonical.with_name("manifest.json 2.enc").write_bytes(canonical.read_bytes())
+        canonical.with_name("manifest.json.sync-conflict-20260101-101010-ABCDEFG.enc").write_bytes(
+            canonical.read_bytes()
+        )
     if recovery == "corrupt":
         canonical.write_bytes(b"corrupt")
     elif recovery == "copies-only":

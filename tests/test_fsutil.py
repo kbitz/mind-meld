@@ -799,19 +799,21 @@ class TestRealStateWriteGuard:
     def test_unreadable_protected_root_is_named(
         self, synthetic_account_home, tmp_path, forbid_fs_mutations
     ):
-        library = synthetic_account_home / "Library"
-        library.mkdir()
-        icloud = library / "Mobile Documents/com~apple~CloudDocs/mind-meld"
+        sync_dir = synthetic_account_home / "Sync"
+        sync_dir.mkdir()
+        protected = sync_dir / "mind-meld"
         path = tmp_path / "unrelated" / "state.json"
         restore_mode = os.chmod
-        restore_mode(library, 0)
+        restore_mode(sync_dir, 0)
         try:
             calls = forbid_fs_mutations()
             with pytest.raises(fsutil.PytestRealStateWriteError) as caught:
                 fsutil.atomic_write_bytes(path, b"refused")
         finally:
-            restore_mode(library, 0o700)
-        _assert_guard_diagnostic(caught.value, path, f"classifying protected root {str(icloud)!r}")
+            restore_mode(sync_dir, 0o700)
+        _assert_guard_diagnostic(
+            caught.value, path, f"classifying protected root {str(protected)!r}"
+        )
         assert "Repair the path lookup" in str(caught.value)
         assert isinstance(caught.value.__cause__, PermissionError) and calls == []
 
@@ -1279,6 +1281,12 @@ def _assert_root_coverage(values, home):
         _assert_synthetic_destination(path, home)
 
 
+def test_default_refused_roots_omit_hardcoded_icloud_drive(synthetic_account_home):
+    roots, _ = fsutil._pytest_refused_roots(synthetic_account_home)
+    keys = {key for _, key in roots}
+    assert not any("CloudDocs" in key or "Mobile Documents" in key for key in keys)
+
+
 def test_guard_config_diagnostic_escapes_paths_only(synthetic_account_home):
     path = synthetic_account_home / "custom\n\x1b[2J"
     config_path = _plant_guard_config(
@@ -1527,7 +1535,10 @@ def _raw_writer_case(writer, base, monkeypatch, tmp_path, exists=False):
             path.write_bytes(b"keep")
             path.chmod(0o640)
         if writer == "local_delete_conflict_copies":
-            for name in ("sentinel 2", "sentinel 3"):
+            for name in (
+                "sentinel.sync-conflict-20260101-101010-ABCDEFG",
+                "sentinel.sync-conflict-20260102-111111-ABCDEFG",
+            ):
                 (path.parent / name).write_bytes(b"keep-copy")
 
     def invoke():
@@ -1702,7 +1713,7 @@ def raw_writer_control(tmp_path, monkeypatch):
                 assert not path.exists()
             elif writer == "local_delete_conflict_copies":
                 assert result == (2 if exists else 0)
-                assert not list(path.parent.glob("sentinel *"))
+                assert not list(path.parent.glob("sentinel.sync-conflict-*"))
             elif writer in ("init_storage", "events_bootstrap"):
                 assert path.is_dir()
                 if writer == "init_storage":

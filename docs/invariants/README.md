@@ -222,8 +222,8 @@ The shared stderr helpers use `core._stderr_lines(lines)`, taking one iterable: 
 processes. It is independent of conftest and its `_isolate_*` fixtures.
 The single `_pytest_refused_roots` inventory protects:
 
-- Four account trees: `.config/mind-meld`, `.local/share/mind-meld`,
-  `Library/Mobile Documents/com~apple~CloudDocs/mind-meld`, `Sync/mind-meld`.
+- Three account trees: `.config/mind-meld`, `.local/share/mind-meld`,
+  `Sync/mind-meld`.
 - Seven agent trees: `.claude`, `.codex`, `.grok`, `.gstack`,
   `.local/share/muse`, `.gemini/config`, `.gemini/antigravity-cli`.
 - `storage.path`, every explicit `sync.sources[i].path` (including disabled

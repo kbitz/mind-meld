@@ -48,7 +48,7 @@ def _restore_mtime_best_effort(path: Path, mtime_iso: str | None) -> None:
     Best-effort: silently no-ops on None/empty input, an unparseable or
     wrong-typed value, or any filesystem error. Mtime is metadata; the
     load-bearing contract is that the file's bytes match the remote \u2014
-    `os.utime` failing on iCloud-restored placeholders or networked
+    `os.utime` failing on read-only, remote, or networked
     filesystems must not abort the pull.
 
     Future-clamp (load-bearing). Cap the applied mtime at
@@ -84,12 +84,12 @@ def _stat_mtime_btime(path: Path) -> tuple[float | None, float | None]:
     """Best-effort ``(mtime, birthtime)`` epoch floats for the conflict-prompt
     timestamp display. Shared by both prompt sites.
 
-    Returns ``(None, None)`` on any stat failure (iCloud placeholder, race,
+    Returns ``(None, None)`` on any stat failure (missing file, race,
     permission) so the renderer shows "unknown" rather than crashing the
     prompt. ``st_birthtime`` is present on macOS/APFS; ``getattr`` guards
     against filesystems that lack it (returns None there). The caller decides
     what the birthtime MEANS per side -- genuine "created" for the local
-    file, "pulled" (local iCloud-drop time) for a restored remote sidecar.
+    file, "pulled" (local pull time) for a restored remote sidecar.
     """
     try:
         st = path.stat()
@@ -115,7 +115,7 @@ def _bump_canonical_mtime_post_resolve(canonical: Path, peer_mtime: float) -> No
     exactly equal to peer's; the cycle persists for one more pull but is
     self-correcting on peer's next legitimate push.
 
-    Best-effort. ``os.utime`` failure on iCloud-restored placeholders or
+    Best-effort. ``os.utime`` failure on read-only, remote, or
     networked filesystems must not fail the resolve action itself --
     bumping is a propagation hint, not a correctness gate.
     """

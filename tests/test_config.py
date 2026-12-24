@@ -1933,7 +1933,7 @@ class TestUpdateConfigOnDisk:
         """CRITICAL REGRESSION: helper does NOT resolve '~/' in storage.path
         when persisting a patch to an unrelated section."""
         config_path = tmp_path / "config.toml"
-        self._write_minimal_config(config_path, "~/Library/Mobile Documents/CloudDocs/mm")
+        self._write_minimal_config(config_path, "~/Sync/My Folder/mm")
         patch_config_on_disk(
             {"crypto": {"root_salt_fp": "x"}},
             path=config_path,
@@ -1943,7 +1943,7 @@ class TestUpdateConfigOnDisk:
 
         with open(config_path, "rb") as f:
             raw = tomllib.load(f)
-        assert raw["storage"]["path"] == "~/Library/Mobile Documents/CloudDocs/mm"
+        assert raw["storage"]["path"] == "~/Sync/My Folder/mm"
 
     def test_preserves_symlinked_storage_path(self, tmp_path):
         """CRITICAL REGRESSION: helper does NOT dereference symlinks in
@@ -2119,7 +2119,7 @@ class TestMmEventsSource:
         monkeypatch.setenv("HOME", str(tmp_path))
         config = {
             "device": {"id": "d1", "name": "Mac"},
-            "storage": {"path": str(tmp_path / "icloud")},
+            "storage": {"path": str(tmp_path / "storage")},
             "sync": {},  # no explicit sources → DEFAULT_SOURCES applies
         }
         sources = get_sources(config, bootstrap=True)
@@ -2139,7 +2139,7 @@ class TestMmEventsSource:
         monkeypatch.setenv("HOME", str(tmp_path))
         config = {
             "device": {"id": "d1", "name": "Mac"},
-            "storage": {"path": str(tmp_path / "icloud")},
+            "storage": {"path": str(tmp_path / "storage")},
             "sync": {},
         }
         get_sources(config, bootstrap=True)
@@ -2165,7 +2165,7 @@ class TestMmEventsSource:
         try:
             config = {
                 "device": {"id": "d1", "name": "Mac"},
-                "storage": {"path": str(tmp_path / "icloud")},
+                "storage": {"path": str(tmp_path / "storage")},
                 "sync": {},
             }
             sources = get_sources(config, bootstrap=True)
@@ -2201,7 +2201,7 @@ class TestMmEventsSource:
         try:
             config = {
                 "device": {"id": "d1", "name": "Mac"},
-                "storage": {"path": str(tmp_path / "icloud")},
+                "storage": {"path": str(tmp_path / "storage")},
                 "sync": {},
             }
             # Simulate 5 invocations (~roughly the read-only command-chain

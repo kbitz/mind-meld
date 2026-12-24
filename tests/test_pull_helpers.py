@@ -1417,7 +1417,7 @@ class TestHadChangesExcludesUnchanged:
 
     If only 'unchanged' outcomes were present, _cleanup_conflict_copies was
     NOT called. This matters when a peer's canonical manifest is corrupt and
-    we recovered via an iCloud conflict copy — cleanup would delete the
+    we recovered via a conflict copy — cleanup would delete the
     valid conflict copy, leaving only the corrupt canonical (permanent
     corruption for future pulls). Codex caught this during adversarial
     review.
@@ -1537,7 +1537,7 @@ class TestWarningsSurvivePartialPull:
             }
 
         def raising_cleanup(b, did, pp, mk):
-            raise StorageError("simulated iCloud cleanup failure")
+            raise StorageError("simulated storage cleanup failure")
 
         # Stub out crypto-init bootstrap (get_backend should work; we
         # monkeypatch the deeper operations).
@@ -1892,7 +1892,7 @@ class TestRegisterAndSave:
         monkeypatch.setattr(initflow, "save_config", tracking_save)
 
         def boom(*_a, **_kw):
-            raise StorageError("transient iCloud put failure")
+            raise StorageError("transient storage put failure")
 
         monkeypatch.setattr(initflow, "register_device", boom)
 
@@ -1900,7 +1900,7 @@ class TestRegisterAndSave:
             "device": {"id": "d1", "name": "Mac"},
             "storage": {"path": str(tmp_path)},
         }
-        with pytest.raises(StorageError, match="transient iCloud put failure"):
+        with pytest.raises(StorageError, match="transient storage put failure"):
             _register_and_save(
                 config, backend=MagicMock(), device_id="d1", device_name="Mac", passphrase="pw"
             )
@@ -2059,7 +2059,7 @@ class TestEnsureDeviceRegistered:
     def test_self_heal_register_failure_propagates(
         self, tmp_path: Path, monkeypatch, capsys
     ) -> None:
-        """If register_device raises during self-heal (transient iCloud,
+        """If register_device raises during self-heal (transient storage error,
         permissions), the push aborts with that error AND a stderr
         warning lands first. The warning is load-bearing: autopush's
         generic `except Exception` would otherwise swallow the failure
@@ -2071,11 +2071,11 @@ class TestEnsureDeviceRegistered:
         backend.exists.return_value = False
 
         def boom(*_a, **_kw):
-            raise StorageError("transient iCloud put failure")
+            raise StorageError("transient storage put failure")
 
         monkeypatch.setattr("mind_meld.cli.register_device", boom)
 
-        with pytest.raises(StorageError, match="transient iCloud put failure"):
+        with pytest.raises(StorageError, match="transient storage put failure"):
             _ensure_device_registered(backend, "d1", "Mac")
         captured = capsys.readouterr()
         # Visible-failure contract: warning reached stderr before re-raise.

@@ -204,6 +204,12 @@ To roll back to a release that supports your shared folder's format, run `UV_VEN
 
 With the `agy` source enabled, Antigravity's conversation documents (the files directly inside each `~/.gemini/antigravity-cli/brain/<conversation>/` folder) now sync automatically alongside `~/.gemini/config` with no config change needed.
 
+mm no longer supports iCloud Drive storage or recognizes iCloud-style conflict
+copies (`filename 2.ext`, `mm-crypto-init 2`). A `config.toml` that still points
+at an iCloud Drive folder still loads as a local folder, but iCloud conflict
+copies are ignored and never cleaned up. Move any remaining machine onto the
+Syncthing fleet by running `mm init`.
+
 <a id="gstack-extend-removed"></a>mm no longer syncs `~/.gstack-extend`, and
 `mm init` no longer offers or detects it. Upgrading moves and deletes nothing:
 the files under `~/.gstack-extend` stay where they are on every machine, and no

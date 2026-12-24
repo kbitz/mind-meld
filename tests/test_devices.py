@@ -2,7 +2,7 @@
 
 Item 4: register_device is create-only — no-op if entry exists. Preserves
 the original `registered:` first-registration timestamp under self-heal /
-re-init / iCloud-placeholder TOCTOU. Backed by LocalBackend.put_exclusive.
+re-init / concurrent-sync TOCTOU. Backed by LocalBackend.put_exclusive.
 
 Item 5: update_last_seen wraps its read-modify-write in
 _devices_write_lock() so concurrent autopush + interactive push can't
@@ -48,7 +48,7 @@ class TestRegisterDeviceCreateOnly:
         """The core regression for D8: re-registering must NOT bump `registered:`.
 
         Pre-D8, register_device was an unconditional overwrite — self-heal
-        on the iCloud placeholder TOCTOU path silently bumped the field's
+        on a concurrent-sync TOCTOU path silently bumped the field's
         semantic meaning from "first registration" to "last self-heal."
         """
         register_device(backend, "dev-a", "Mac A")
@@ -368,7 +368,7 @@ class TestDeviceCountsOnlyUnderItsOwnKey:
     ) -> None:
         backend.put("devices/abc.json", _record("abc"))
         backend.put(f"devices/abc.{STAMP}.json", _record("abc"))  # Syncthing copy
-        backend.put("devices/abc 2.json", _record("abc"))  # iCloud copy
+        backend.put("devices/abc 2.json", _record("abc"))  # mismatched key name (foreign)
         backend.put("devices/renamed.json", _record("abc"))  # name is not the key
         backend.put("devices/notes.txt", b"hello")
         backend.put("devices/.syncthing.abc.json.tmp", b"{")  # temp: not even listed

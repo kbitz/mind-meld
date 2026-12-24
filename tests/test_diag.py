@@ -35,7 +35,7 @@ runner = CliRunner()
 
 def _setup(tmp_path, monkeypatch, *, with_config=True, with_crypto_init=True):
     """Shared setup: tmp storage + config + optional crypto bootstrap."""
-    storage = tmp_path / "icloud"
+    storage = tmp_path / "sync-store"
     storage.mkdir()
     monkeypatch.setattr("mind_meld.statusflow.DEFAULT_STORAGE_PATH", str(storage))
     backend = LocalBackend(storage)
@@ -85,7 +85,7 @@ def test_crypto_init_newer_version66a(tmp_path, monkeypatch, newer):
 
     storage, _, _ = _setup(tmp_path, monkeypatch)
     if newer:
-        (storage / "mm-crypto-init 2").write_bytes(b"\x03")
+        (storage / "mm-crypto-init.sync-conflict-20260101-101010-ABCDEFG").write_bytes(b"\x03")
     result = runner.invoke(app, ["diag", "--json"])
     assert result.exit_code == 0, result.output
     ci = json.loads(result.stdout)["crypto_init"]
@@ -1310,7 +1310,7 @@ def test_diag_json_never_leaks_secrets(tmp_path, monkeypatch):
     """
     _setup(tmp_path, monkeypatch)
     # Register a peer so "peer device_ids" is a real risk surface.
-    backend = LocalBackend(tmp_path / "icloud")
+    backend = LocalBackend(tmp_path / "sync-store")
     register_device(backend, "peer-decafbad", "Peer Mac")
 
     result = runner.invoke(app, ["diag", "--json"])
@@ -1338,7 +1338,7 @@ def test_diag_json_never_leaks_secrets(tmp_path, monkeypatch):
 
 def test_diag_plain_text_never_leaks_secrets(tmp_path, monkeypatch):
     _setup(tmp_path, monkeypatch)
-    backend = LocalBackend(tmp_path / "icloud")
+    backend = LocalBackend(tmp_path / "sync-store")
     register_device(backend, "peer-cafebabe", "Peer")
 
     result = runner.invoke(app, ["diag"])

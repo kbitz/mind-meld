@@ -549,8 +549,7 @@ def _prompt_conflict_choice(
         # against an empty-substitute local. Without this, lcs_merge(b"",
         # remote) returns remote as a "clean merge" with default-key (m)
         # and the user would silently overwrite an unreadable-but-extant
-        # local with peer bytes (EACCES race, transient FS failure,
-        # iCloud placeholder hiccup).
+        # local with peer bytes (EACCES race, transient FS failure).
         local_bytes = b""
         local_read_failed = True
     local_text = local_bytes.decode("utf-8", errors="replace").splitlines()
@@ -1698,10 +1697,9 @@ def _download_and_apply(
         below stays off (`show_progress` requires verbose or no sync scope).
       - TTY + not quiet (verbose/direct callers): Rich Progress widget
         renders bar + count + elapsed.
-        First-pull-on-new-Mac case (the 2026-04-24 first-pull session): per-file
-        backend.get(bkey) blocks on iCloud placeholder materialization;
-        before this, the entire 286-file / 263s pull was indistinguishable
-        from a hung process. Progress only updates BETWEEN files (a single
+        Large-pull case: per-file backend.get(bkey) reads and decrypts each
+        blob sequentially; without progress output, a large pull can look
+        like a hung process. Progress only updates BETWEEN files (a single
         blocking .get() does not yield), so this surfaces stalls at
         per-file boundaries — not intra-file.
       - non-TTY + not quiet: skip the rewriting widget (line-rewriting
@@ -2625,13 +2623,13 @@ class _PerSourceResult:
         Excludes "unchanged" deliberately. "unchanged" means the apply-time
         re-read matched remote — nothing happened. Treating unchanged-only as
         "had changes" would trigger _cleanup_conflict_copies, which deletes
-        valid iCloud conflict copies of the remote manifest. If we recovered
+        valid conflict copies of the remote manifest. If we recovered
         from a corrupt canonical manifest via a valid conflict copy, that
         deletion leaves only the corrupt canonical → permanent corruption.
 
         Includes skipped/failed intentionally: one-way-sync setups (always
-        local-newer = all skipped) still need cleanup to run or iCloud dup
-        files accumulate forever. Includes waiting so a device whose blobs
+        local-newer = all skipped) still need cleanup to run or conflict
+        copies accumulate forever. Includes waiting so a device whose blobs
         have not arrived still reaches accounting; `_pull_core` then holds
         the cleanup back for it (a kept conflict copy may be the only holder
         of the manifest those blobs belong to).
@@ -4718,7 +4716,7 @@ def _pull_core(
 
                 if device_had_changes:
                     device_names.append(dname)
-                    # Clean up iCloud/Dropbox manifest conflict copies is best-
+                    # Cleaning up Syncthing/Dropbox manifest conflict copies is best-
                     # effort: a failure here just leaves dup conflict copies on
                     # disk for the next pull to retry. Swallowing protects
                     # accumulated warnings from the visible-failure contract.

@@ -323,7 +323,7 @@ def render_time_line(fields: list[tuple[str, float | None]]) -> Text:
     each call site controls which times are semantically real:
       * local side:           ``[("modified", m), ("created", b)]``
       * remote sidecar (resolve): ``[("modified", m), ("pulled", b)]``
-        -- the sidecar's birthtime is the local iCloud-drop time, NOT the
+        -- the sidecar's birthtime is the local pull time, NOT the
         peer's real creation, so it is labeled ``pulled``, never ``created``.
       * remote (inline pull):  ``[("modified", m)]`` -- not on disk, so no
         birthtime exists.

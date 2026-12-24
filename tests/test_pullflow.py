@@ -4883,7 +4883,7 @@ def test_syncthing_delivery_probe_and_zero_wait_never_sleep(fleet, monkeypatch):
             "files_to_fetch": 4,
         },
     ),
-    ids=("not-found", "unreachable", "timeout", "unauthorized", "no-folder-icloud", "paused"),
+    ids=("not-found", "unreachable", "timeout", "unauthorized", "no-folder", "paused"),
 )
 def test_syncthing_delivery_non_pending_states_leave_pull_unchanged(
     fleet, monkeypatch, st_kwargs, previously_pending
