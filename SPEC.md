@@ -874,7 +874,7 @@ v2 manifests carry a `sources` dict keyed by source name. Compat with older on-d
 
 ## Host Interchangeability
 
-[docs/SPEC.md](docs/SPEC.md#what-mm-syncs-and-reports) owns the supported host
+[docs/SPEC.md](docs/SPEC.md#supported-agents) owns the supported host
 scope. Claude Code, Codex, Grok Build, Muse and Antigravity feed fleet usage.
 The Agents table orders Claude, Codex, Grok, Muse, Antigravity and Unclassified.
 

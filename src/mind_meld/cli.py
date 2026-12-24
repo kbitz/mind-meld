@@ -5520,7 +5520,7 @@ def autopush() -> None:
                 and not (result and result.anchor_warnings)
                 and len(details) == deadline_notices == events_total
             )
-            # The first publish in the shared form leaves a trail (O8.3).
+            # The first publish in the shared form leaves a trail (O7.3).
             switched = bool(result and result.wire_names_published)
             has_push_degradations = bool(details or held or mesh_res.degradations)
             if switched and has_push_degradations:
