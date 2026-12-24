@@ -1979,7 +1979,7 @@ def _stat_collected_file(
 # The claude walker has no per-file probe before _record_file. Marker discovery
 # (_collect_marker_files) has its own entry stat and keeps refusing on a
 # vanished entry: it cannot carry a collector and is outside the approved
-# census (docs/TODOS.md). Directory and root probes (_lstat_or_none, project
+# census. Directory and root probes (_lstat_or_none, project
 # entries, scandir of a directory, nested-checkout probes,
 # path_has_descendant_symlink) and every other OSError keep refusing: an
 # unenumerated subtree cannot be proven tombstone-safe.

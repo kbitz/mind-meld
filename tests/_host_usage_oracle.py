@@ -178,7 +178,7 @@ class _CacheEntry(TypedDict, total=False):
     ``models`` and keeping ``last`` only on a file's FIRST state (the only place
     ``_aggregate`` reads it) brings that to 13.5 MB and 56 ms. Still 34x the
     v0.12.47 cache, and it grows with the corpus. Encoding work is deferred
-    until "Host cache encoding trigger" in ``docs/roadmap-future.md`` fires:
+    until the host cache encoding trigger fires:
     25 MB or 100 ms json round-trip. Measured 2026-09-04
     at 4.11 MB / 23.3 ms / 20,047 states / 716 rollouts, about 6x headroom.
     """
@@ -273,9 +273,8 @@ def _normalize_inclusive_usage(usage: Usage) -> Usage:
     that reader for the capture.
 
     Never call this on an already-disjoint bucket. A second normalization
-    would destroy the valid ``cache_read > input`` shape. See "Share host-reader
-    filesystem resume primitives only after measuring duplication cost" in
-    ``docs/roadmap-future.md`` before extracting shared reader code.
+    would destroy the valid ``cache_read > input`` shape. Measure duplication
+    cost before extracting shared host-reader filesystem resume primitives.
     """
     input_tokens = usage["input"]
     cache_create = usage["cache_create"]
@@ -295,8 +294,8 @@ def _aggregate(entries: Any) -> HostUsageBuckets:
 
     Grok contributes pre-deduped, disjoint ``turns``; Codex contributes
     cumulative ``states`` that must be deduped HERE, across files. Do not
-    normalize the Grok turns again. See "Share host-reader filesystem resume
-    primitives only after measuring duplication cost" in ``docs/roadmap-future.md``.
+    normalize the Grok turns again. Share host-reader filesystem resume
+    primitives only after measuring duplication cost.
 
     **Why Codex dedup cannot live in the per-file walk.** A rollout file is not
     the unit of accounting. Measured on a real corpus: 195 ``turn_id`` values

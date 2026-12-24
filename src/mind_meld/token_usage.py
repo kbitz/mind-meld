@@ -313,7 +313,7 @@ nonzero writes suppress the ceiling."""
 # available approximation — it overstates the 5m slice by 0.75x
 # (~+3.5% of a typical window's total) where the old 1.25x understated
 # the whole line by ~11%. Exact per-TTL pricing needs a wire-format
-# change; see TODOS.md.
+# change (deferred).
 _CACHE_WRITE_MULT = 2.0
 _CACHE_WRITE_FLOOR_MULT = 1.25
 _CACHE_READ_MULT = 0.1
@@ -632,7 +632,7 @@ VENDOR_FAMILY_TIERS: dict[str, dict[str, float]] = {
 
 # Literal long-context cards, never Anthropic's `_tier` multipliers.
 # Codex's observed 258,400-token window is below OpenAI's 272K threshold;
-# its short-context estimate rests on that assumption (tripwire in TODOS).
+# its short-context estimate rests on that assumption (tripwire deferred).
 VENDOR_LONG_CONTEXT_TIERS: dict[str, dict[str, float]] = {
     # xAI Grok 4.7 (>=200k prompt, verified PRICING_XAI_LAST_UPDATED = 2026-11-25): 2x base.
     "grok-4.7": {
