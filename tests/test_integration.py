@@ -5940,7 +5940,7 @@ class TestBackfillPreservesRawPaths:
     """Headline regression for Track 2B: first-run-after-upgrade backfill
     (crypto.root_salt_fp / argon2_memory_kb) must NOT silently rewrite the
     user's hand-written TOML paths. `~/.claude` stays `~/.claude`;
-    symlinked storage roots stay symlinks. See ROADMAP.md Track 2B."""
+    symlinked storage roots stay symlinks (v0.8.8, Track 2B)."""
 
     def _setup_config_and_storage(self, tmp_path, storage_path_value, storage_real_path):
         """Write a config pointing at a real storage dir, using storage_path_value

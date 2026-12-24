@@ -230,7 +230,7 @@ before the progress display: the in-place upgrade then completes with stale
 metadata that the next update repairs. A terminal paused by Ctrl-S, or mm
 suspended past the timeout, stalls the streaming reader. That pause is an
 accepted display limitation. The Future bullet "A paused terminal pauses a
-streaming mm update" was killed on 2026-10-15 (`docs/roadmap-shipped.md`).
+streaming mm update" was killed on 2026-10-15.
 
 **Streamed failure output and cleanup.** A streamed capture is reduced to what
 its terminal finally showed (`_final_frames`: erased frames dropped, the last
@@ -601,8 +601,8 @@ after a push to `main` touching `pyproject.toml` or `CHANGELOG.md`.
 
 - **Release PRs:** bump `pyproject.toml`, the root `VERSION` file and
   `MM_RELEASE` in `bin/bootstrap` (`tests/test_bootstrap.py::TestBootstrapContract::test_release_literal_matches_version_file`)
-  to the same version, add the matching `CHANGELOG.md` entry
-  and `docs/PROGRESS.md` row, then merge through the approved PR workflow.
+  to the same version, add the matching `CHANGELOG.md` entry,
+  then merge through the approved PR workflow.
   The Release workflow creates missing tag/Release artifacts and advances
   `latest` only when that tag points at the merged commit. Verify the workflow,
   tag and Release after merge; /ship does not manually tag. Fleet sees the
@@ -619,7 +619,16 @@ A version bump merged to `main` triggers a release automatically. Keep
 unfinished release work on the feature branch; omitting a manual tag does not
 prevent publication.
 
-**PROGRESS row convention (load-bearing).** The PROGRESS.md row goes in the SAME PR as the `pyproject.toml` + `CHANGELOG.md` bump — not a workflow side-effect. The original v0.11.24 design tried to auto-append via `git push` from the workflow, which was rejected by branch protection ("Changes must be made through a pull request") on every release where the row wasn't already in the PR. v0.11.23 only "succeeded" because the row was pre-added in the PR and the script's idempotent-skip exited 0 before the push. v0.11.24 and v0.11.27 both hit the wall and shipped without rows. Lesson: a workflow that pushes to a protected branch is broken by definition; don't reintroduce that step. The row format mirrors what the old auto-append produced — CHANGELOG body lead paragraph (text from `## [version]` to first `### Section` or next `## [`), pipes escaped, single line, inserted directly after the `|---|---|---|` separator (newest at top). **The row is now CI-enforced** (Track 16A): `tests/test_docs_routing.py::test_every_changelog_version_has_a_progress_row` fails any PR that bumps the version without adding the row, enforced from 0.11.0 forward. That closes the recurrence the v0.11.24 auto-append design could not — a workflow that pushes to a protected branch is broken by definition, but a test in the PR is not. Still does NOT solve parallel-workspace version collisions (two open PRs both claiming the same version slot) — that remains deferred.
+**No workflow pushes to protected main (load-bearing).** Never have
+`.github/workflows/release.yml` run `git push` to `main`. Branch protection
+on `main` ("Changes must be made through a pull request") rejects direct
+workflow pushes — an earlier v0.11.24 auto-append design failed on v0.11.24
+and v0.11.27 for that reason. Anything that belongs on `main` for a release
+goes in the release PR alongside the `pyproject.toml`, `VERSION`,
+`bin/bootstrap`, and `CHANGELOG.md` bump (the workflow only tags, creates the
+GitHub Release, and advances the unprotected `latest` branch).
+Parallel-workspace version collisions (two open PRs claiming the same version
+slot) remain coordinated by serializing release-bearing merges.
 
 <a id="storage-format-gates"></a>
 <a id="compatibility-1x"></a>

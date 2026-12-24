@@ -2187,7 +2187,7 @@ class TestMmEventsSource:
         breadcrumb (visible-failure contract); subsequent calls in the
         same process stay silent.
 
-        Pinned by docs/ROADMAP.md Group 7 hotfix bullet — `_bootstrap_mm_events_path`
+        Pinned for the Group 7 hotfix — `_bootstrap_mm_events_path`
         is called from ~11 sites including read-only `mm sources` / `mm status` /
         `mm conflicts` / `mm diff` / `mm log`.
         """

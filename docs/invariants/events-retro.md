@@ -159,7 +159,7 @@ Track 7B wires `events.py` (Track 7A foundation, v0.10.2) into the push hot path
 `ROOT_DISCOVERY_BUDGET_INTERACTIVE_MS` (100 ms). The bounded background
 worker uses `ROOT_DISCOVERY_BUDGET_ATTENDED_MS` (1,500 ms) plus its extension
 within the tail deadline, or the interactive allowance for a standalone
-interactive setting. `discover_git_roots`' own default deadline (100 ms), `mm diag` (50 ms) and the retro aggregator's gather are unchanged. `mm recapture`, its `--dry-run` and `mm refresh-identity` discover on `RECAPTURE_DISCOVERY_BUDGET_MS` (30 s). `events.discover_git_roots()` returns one frozen `GitRootDiscovery(roots, errors, exceeded)` that remains compatible with `roots, errors = ...`; capture retains that exact object and passes it to a cold tail gather or forced init identity refresh so one invocation never repeats the root probes. Explicit `[retro].repo_roots` classify before automatic probes. Their canonical order starts with Claude, then the provider and tool probers of Track 102A; incomplete passes rotate the automatic starting point ([below](#provider-and-tool-root-probers-track-102a)). The gstack prober was deleted in Track 29A — `repo-mode.json` never carried a root path — and Track 102A's census re-read gstack's project state and found no record naming a directory. The deadline is checked before every registry entry, JSONL file/line, and git-root classify step; classification is a `.git` + `HEAD`/`gitdir:` stat, not a `git rev-parse` subprocess. It is cooperative rather than a filesystem-interrupt guarantee: a system call already running may finish, but no later discovery step starts after expiry. Preserve successful roots and append the stable `git root discovery exceeded its time budget` forensic error with `exceeded=True`; never report it as a clean no-repositories result. `Path.exists()` / `Path.is_dir()` raise `PermissionError` on Python 3.11-3.13 and return False on 3.14+ (see the Python 3.14 audit item in docs/TODOS.md); the classifier body is `try/except OSError` and prober `validate()` sits inside the prober `try`, so one unreadable directory cannot abort the events tail. `mm diag` runs discovery at the autopush budget and is the support-facing observation surface.
+interactive setting. `discover_git_roots`' own default deadline (100 ms), `mm diag` (50 ms) and the retro aggregator's gather are unchanged. `mm recapture`, its `--dry-run` and `mm refresh-identity` discover on `RECAPTURE_DISCOVERY_BUDGET_MS` (30 s). `events.discover_git_roots()` returns one frozen `GitRootDiscovery(roots, errors, exceeded)` that remains compatible with `roots, errors = ...`; capture retains that exact object and passes it to a cold tail gather or forced init identity refresh so one invocation never repeats the root probes. Explicit `[retro].repo_roots` classify before automatic probes. Their canonical order starts with Claude, then the provider and tool probers of Track 102A; incomplete passes rotate the automatic starting point ([below](#provider-and-tool-root-probers-track-102a)). The gstack prober was deleted in Track 29A — `repo-mode.json` never carried a root path — and Track 102A's census re-read gstack's project state and found no record naming a directory. The deadline is checked before every registry entry, JSONL file/line, and git-root classify step; classification is a `.git` + `HEAD`/`gitdir:` stat, not a `git rev-parse` subprocess. It is cooperative rather than a filesystem-interrupt guarantee: a system call already running may finish, but no later discovery step starts after expiry. Preserve successful roots and append the stable `git root discovery exceeded its time budget` forensic error with `exceeded=True`; never report it as a clean no-repositories result. `Path.exists()` / `Path.is_dir()` raise `PermissionError` on Python 3.11-3.13 and return False on 3.14+; the classifier body is `try/except OSError` and prober `validate()` sits inside the prober `try`, so one unreadable directory cannot abort the events tail. `mm diag` runs discovery at the autopush budget and is the support-facing observation surface.
 
 **Resumable Git discovery and capture (Track 82A).** The private local
 `GIT_CAPTURE_CACHE_PATH` JSON cache contains `projects`, `discovery_resume_after`,
@@ -1528,7 +1528,7 @@ Codex namespace. Track 46A was retargeted away from an encoding rewrite
 `last_reason` on either cache *root* is independent of that per-file
 migration: its absence is documentary, not a discriminator, and never
 forces a re-walk of per-file entries. Encoding work stays deferred until
-the TODOS trigger fires.
+the 25 MB / 100 ms trigger fires.
 
 **Acceptor.** Three-way on key presence, never a falsy check, reusing
 `_token_sources_subsequence`. Absent = no signal, not a broken peer — do not
@@ -1803,7 +1803,7 @@ keeps that allowance in `pushtimings.PhaseTimer` while the measured sweep
 and retry durations are added together. Legacy-only independent 5 s warm
 retries use `accumulate_budget=True`. The inline warmer reconstructs its
 deadline from the remaining duration. A scheduling delay at the handoff can
-therefore extend its cutoff, as recorded in [TODOS](../TODOS.md).
+therefore extend its cutoff, as a known scheduling edge case.
 `PhaseTimer` is the single timing record for host reads (no duplicate map on
 `HostUsageCapture`); `pushtimings.record_push_timings` persists `attended` and
 `autopush` runs to `push-timings.json` when there are phases to record. A
@@ -2124,7 +2124,6 @@ This absorbs T3-B's shared host-only capture, consent, dry-run, unresolved-write
 and autopush requirements. It deliberately **publishes** the row, whereas T3-B
 proposed a blocker-only cache probe with no publication. The root-only blocker
 probe is unnecessary: every ready attended push captures, not just blocked ones.
-`/roadmap` must reconcile T3-B later; this Track does not edit its files.
 
 Content sync follows optional host capture. Cold readers can take longer.
 The one-run rule above applies regardless of the init and catch-up settings.
@@ -2945,8 +2944,8 @@ The one-time 0.12.42 policy-transition notice (`maybe_emit_policy_transition`,
 `_POLICY_TRANSITION_MARKER`, and the private `_join_display_names` that only it
 used) was **deleted in v0.12.44**. It explained one thing: mm no longer repairs
 a link whose row is unauthorized. The [README upgrade instructions](../../README.md#upgrading)
-keep the remedy. The README guidance was deliberately KEPT when the code went — `docs/TODOS.md` said
-to delete it too, and that was overruled, because 2 of the 3 fleet machines
+keep the remedy. The README guidance was deliberately KEPT when the code went — an earlier
+cleanup note proposed deleting it too, and that was overruled, because 2 of the 3 fleet machines
 (`mm devices`: 0.12.13 and 0.12.34.1) never ran a version that could emit the
 notice and will upgrade straight past it. A transient notice they cannot receive
 is worth less than a README entry they can. Do NOT reintroduce a one-time
@@ -3398,8 +3397,8 @@ misclassification turned into invisible-data-erasure. Keeping the
 absent/empty asymmetry plus the honest breadcrumb text is the correct
 tradeoff while pre-v0.11.27 peers age out of the fleet. The longer-
 term proper fix (explicit `skills_walk_complete: bool` schema field
-that lets the aggregator preserve last-populated-skills) is captured
-in `TODOS.md` for future revisit if disambiguation becomes
+that lets the aggregator preserve last-populated-skills) is deferred
+for future revisit if disambiguation becomes
 operationally valuable.
 
 Pinned by `test_skills_by_day_empty_dict_when_no_skill_blocks`,
@@ -3820,8 +3819,8 @@ writes remain a labelled unknown and suppress any at-most claim.
 **Other vendors' context assumptions.** Codex's observed 258,400-token window
 cannot reach OpenAI's >272K prompt threshold: 20,955 events across 789
 rollouts, max observed input 244,361. Codex's `~` rests on that assumption;
-the window is configurable and absent from the wire, so a tripwire is deferred
-in TODOS. Anthropic 4.6+ bills the full 1M context at standard rates except
+the window is configurable and absent from the wire, so a tripwire is deferred.
+Anthropic 4.6+ bills the full 1M context at standard rates except
 Haiku 5.5, whose accepted standard-rate limitation is documented above. The
 Anthropic rate refresh landed in Track 58A, verified 2026-09-14; 57A's
 host delivery and model-scoped at-most contract remain in force, with the
@@ -4071,7 +4070,7 @@ by ~+3.5% of a window's total where 1.25x understated by ~11%. The exact
 split IS available in the jsonl
 (`message.usage.cache_creation.ephemeral_{5m,1h}_input_tokens`) but
 reading it is a wire-format change with a mixed-fleet discriminator —
-tracked in `TODOS.md`, deliberately out of v0.12.13's scope.
+deferred, deliberately out of v0.12.13's scope.
 
 **Peer token counts are clamped at the trust boundary.**
 `aggregator._safe_int` bounds every synced token field to

@@ -9,13 +9,6 @@ name: Release
 # then). This workflow eliminates both drift modes by making tag +
 # release a single automatic consequence of merging a version bump.
 #
-# PROGRESS.md row is NOT auto-appended: branch protection on main
-# requires PRs, and a workflow trying to `git push` a chore commit
-# directly is rejected by the ruleset (see v0.11.24 and v0.11.25 release
-# runs for the failure mode). The convention is: include the PROGRESS
-# row in the same PR as the pyproject + CHANGELOG bump. /ship should
-# do this; manual fallback otherwise.
-#
 # Idempotency: each step checks if its target already exists and no-ops
 # if so, so re-runs after a partial-failure are safe.
 
@@ -167,12 +160,3 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git push origin "+HEAD:refs/heads/latest"
           echo "Advanced latest -> $(git rev-parse HEAD) ($tag)"
-
-      - name: Verify PROGRESS.md row exists
-        run: |
-          version="${{ steps.ver.outputs.version }}"
-          if ! grep -qE "^\| $version " docs/PROGRESS.md; then
-            echo "::warning::docs/PROGRESS.md is missing a row for v$version. Add it in a follow-up PR — workflow cannot push to main under branch protection."
-          else
-            echo "PROGRESS.md row for v$version present."
-          fi

@@ -41,7 +41,7 @@ def write(manifest: dict[str, Any]) -> None:
     durability matters here because the sidecar is consulted on the next
     push when peer manifests are corrupt (see cli.py corrupt-manifest
     recovery chain). A sidecar that was renamed but not fsynced would
-    silently vanish on crash, defeating TODOS #1.
+    silently vanish on crash, weakening corrupt-manifest recovery durability.
 
     Raises StorageError on filesystem failures. Caller handles
     (push writes best-effort; a failure warns but does not abort push).

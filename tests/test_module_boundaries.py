@@ -129,7 +129,7 @@ def _imports_cli(path: Path) -> list[tuple[int, str]]:
     Walks the whole tree, not just module-level body, because a function-local
     `from mind_meld import cli` is exactly how a cycle gets papered over — and
     ruff's F811 cannot see function-local shadowing, so lint will never catch
-    it. `docs/ROADMAP.md` Track 17E exists to delete thirteen such re-imports;
+    it. Track 17E exists to delete thirteen such re-imports;
     this Track must not add more.
     """
     hits: list[tuple[int, str]] = []

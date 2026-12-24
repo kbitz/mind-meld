@@ -465,7 +465,7 @@ def _init_crypto_session(
     # is NOT written back over the user's hand-edited paths. Without this,
     # a user's `storage.path = "~/Library/..."` silently becomes the resolved
     # absolute form on the first run after upgrade, and symlinks get
-    # dereferenced. See Track 2B (v0.8.8) in docs/roadmap-shipped.md.
+    # dereferenced (v0.8.8, Track 2B).
     if not local_fp:
         crypto_patch = {
             "root_salt_fp": storage_fp,

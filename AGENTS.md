@@ -3,9 +3,6 @@
 ## Project
 Mind Meld (`mm`) — CLI that keeps one person's AI coding-agent context (Claude Code, Codex, Grok Build, Muse, Antigravity, gstack) identical across macOS and Arch-based Linux machines over one shared Syncthing folder, end-to-end encrypted, reports fleet-wide usage with `retro-fleet`, and maintains a local cross-model memory index (`qmd`). [docs/SPEC.md](docs/SPEC.md) is the product authority, including what each host gets.
 
-<!-- roadmap:parallelism_cap=8 -->
-Up to eight Tracks can run across separate workspaces; the host owns branch and worktree lifecycle.
-
 ## Stack
 Python 3.11+, typer, cryptography, argon2-cffi, keyring, secretstorage (Linux), rich, packaging.
 
@@ -18,14 +15,14 @@ Python 3.11+, typer, cryptography, argon2-cffi, keyring, secretstorage (Linux), 
 
 ## Product scope and releases
 
-Read docs/SPEC.md before roadmap, autoplan/planning, implementation, review or
+Read docs/SPEC.md before planning, implementation, review or
 release decisions. Its selected target, intended users, audience ceiling,
 accepted limitations and release policy govern this project. Do not infer future
 scale from backlog entries. Review findings need concrete impact on that target;
 preserve approved scope unless the user explicitly changes it. Put unrelated
-improvements in the backlog with a revisit trigger. A priority label alone is
-not a launch gate. For version decisions, use the spec's policy and checkpoint
-acceptance evidence instead of generic line-count, feature-size or Group-closure
+improvements in a deferred GitHub issue with a revisit trigger. A priority label alone is
+not a launch gate. For version decisions, use the spec's release policy
+instead of generic line-count or feature-size
 heuristics. This project policy overrides those defaults in /ship; keep its
 other release gates. A change that edits SPEC's release policy uses the base
 branch's policy. The owner approves a SPEC change by accepting its PR. SPEC
@@ -38,14 +35,13 @@ never use it to reintroduce scope or override the current spec.
 
 ## Planning
 
-Admission gates: [docs/ROADMAP.md](docs/ROADMAP.md); rationale: [constraint history](docs/roadmap-shipped.md#planning-constraint-history).
+Standing constraints: [docs/planning.md](docs/planning.md). Active work lives in Supervex work items; deferred work lives in GitHub Issues with a revisit trigger.
 
-- Verify premises against current HEAD and cited artifacts this turn; discharge delivered goals and kill disproved work orders.
+- Verify premises against current HEAD and cited artifacts this turn; discharge delivered goals and kill disproved work items.
 - Establish demand before pricing repairs. A cold artifact shows only that machine's inactivity. Follow supported product scope.
 - Investigate unwanted automatic behavior before adding its inverse; removal controls need demonstrated demand.
-- Name a reader for every persisted field or name the delivering Track. Trace normalization, retained cache fields, and migration gates when changing readers.
+- Name a reader for every persisted field or name the delivering work item. Trace normalization, retained cache fields, and migration gates when changing readers.
 - Prove inclusive/disjoint counter semantics before pricing, summing, or trending ([events/retro invariants](docs/invariants/events-retro.md)).
-- Check this machine's roadmap SIZE limits. Valid `ROADMAP_MAX_FILES_PER_TRACK` and `ROADMAP_MAX_SESSION_WEIGHT` environment values take precedence. For the machine-local settings, use installed gstack-extend's `bin/config get roadmap_max_files_per_track` and `bin/config get roadmap_max_session_weight`.
 
 ## Before editing code
 
@@ -61,7 +57,7 @@ Before editing anything under `src/`, read [docs/invariants/README.md](docs/inva
 - Sanitize peer-controlled display strings through `safety` (`safe_terminal_str` for single-line plain stderr). Keep display text out of filesystem identities and shell arguments.
 - Follow [SPEC O7](docs/SPEC.md#o7-every-command-says-what-happened-or-what-broke-and-how-to-fix-it). Report one line per outcome. End errors with their fix command. Always show data-at-risk warnings. Record other degradations for `mm status` and `mm diag` and print them only when the owner must act. Record every events-tail degradation in `PushResult.events_degradations`. Normalize config failures at `load_config`.
 - Do not reintroduce the conflict collector or its cancelled auto-resolver ([conflict invariants](docs/invariants/conflicts.md#collector-removal-and-auto-resolver-cancellation)).
-- Release PRs include the `docs/PROGRESS.md` row with the `pyproject.toml`, `VERSION`, and `CHANGELOG.md` bump. Keep workflow pushes off protected main. [Release discipline](docs/invariants/auto-upgrade.md#release-discipline-enforced-by-mm-auto-upgrade).
+- Release PRs bump `pyproject.toml`, `VERSION`, `bin/bootstrap`, and `CHANGELOG.md` together. Keep workflow pushes off protected main. [Release discipline](docs/invariants/auto-upgrade.md#release-discipline-enforced-by-mm-auto-upgrade).
 - Every `_get_config` and `_maybe_prompt_migration` call requires `read_only=`. Update `COMMAND_INTENTS62` for every new command. Preserve write boundaries in previews and inspection.
 
 ## Testing
@@ -74,7 +70,7 @@ Before editing anything under `src/`, read [docs/invariants/README.md](docs/inva
 ./bin/check tests/test_config.py    # scoped pytest; still lints the whole repo
 ```
 
-`--affected` selects by coverage since the merge base (default `origin/main`) and includes new or changed tests. It falls back to the suite for stale coverage or runner, config, conftest, non-Python, or module-scope changes. Use it without test paths, pytest args, or `--lint`. Release verification requires full local checks and CI, even when `--affected` passes. `--tests` skips lint. `--lint` skips pytest. Ruff enforces E/F/W/I. Use `./bin/check --affected` or `./bin/check <scope>` in roadmap `verify:` fields, without a machine-specific Python path.
+`--affected` selects by coverage since the merge base (default `origin/main`) and includes new or changed tests. It falls back to the suite for stale coverage or runner, config, conftest, non-Python, or module-scope changes. Use it without test paths, pytest args, or `--lint`. Release verification requires full local checks and CI, even when `--affected` passes. `--tests` skips lint. `--lint` skips pytest. Ruff enforces E/F/W/I. Use `./bin/check --affected` or `./bin/check <scope>` for work-item verification, without a machine-specific Python path.
 
 Keep the `PYTEST_CURRENT_TEST` guard on `crypto.store_passphrase_in_keyring` ([init/device invariants](docs/invariants/init-devices.md)). `mm` reads `Path.home()` at import. Never run or import `tests/` outside `./bin/check` and give other probes a temporary `HOME`. On timeout bursts under load, rerun failing files with `./bin/check --tests --serial`, then the full run with `MM_PYTEST_WORKERS=6`. Avoid `KEY`, `PASSWORD`, `SECRET`, or `TOKEN` in identifiers. Only an owner-approved `.gstack/secret-dispositions.json` entry waives a finding.
 
@@ -105,4 +101,4 @@ AGENTS.md stays under 12 KiB (`tests/test_docs_routing.py`).
 - [Project spec](docs/SPEC.md): product scope, audience, selected target, acceptance, and release policy.
 - [SPEC](SPEC.md): architecture, data model, and CLI reference for the store carried onto Syncthing. Its Project Structure, Implementation Order, and original push algorithm are historical.
 - Active design: [cross-model memory](docs/designs/cross-model-memory.md). Historical designs live in `docs/archive/`.
-- Edit [ROADMAP](docs/ROADMAP.md) through `/roadmap`. A `/ship` review fix may edit one card if roadmap-audit passes with `GROUP_DEPS` unchanged. See [TODOS](docs/TODOS.md) for deferred work and [PROGRESS](docs/PROGRESS.md) for release rows.
+- [Planning constraints](docs/planning.md): standing admission constraints; active work lives in Supervex work items and deferred work lives in GitHub Issues.
