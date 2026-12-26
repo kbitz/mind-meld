@@ -35,7 +35,9 @@ def main(argv: list[str]) -> int:
             data = tomllib.load(handle)
     except OSError as exc:
         return _fail(f"cannot read {ascii(path)[:80]}: {exc.strerror or type(exc).__name__}")
-    except tomllib.TOMLDecodeError as exc:
+    # tomllib decodes the bytes as UTF-8 first, so invalid UTF-8 raises
+    # UnicodeDecodeError rather than TOMLDecodeError.
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
         return _fail(f"{ascii(path)[:80]} is not valid TOML: {ascii(str(exc))[:120]}")
     project = data.get("project")
     version = project.get("version") if isinstance(project, dict) else None

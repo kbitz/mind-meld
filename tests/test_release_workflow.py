@@ -150,6 +150,18 @@ def test_release_version_rejects_hostile_or_non_semver(tmp_path: Path, case: str
     assert not marker.exists()
 
 
+def test_release_version_rejects_invalid_utf8_without_traceback(tmp_path: Path) -> None:
+    """tomllib raises UnicodeDecodeError (not TOMLDecodeError) on bad bytes."""
+    path = tmp_path / "pyproject.toml"
+    path.write_bytes(b'[project]\nversion = "1.2.3\xff"\n')
+    result = _run_script(path)
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert result.stderr.startswith("release_version.py: ")
+    assert "is not valid TOML" in result.stderr
+    assert result.stderr.count("\n") == 1, result.stderr
+
+
 def test_release_version_rejects_missing_file(tmp_path: Path) -> None:
     result = _run_script(tmp_path / "absent.toml")
     assert result.returncode == 1
