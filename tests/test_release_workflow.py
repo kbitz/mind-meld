@@ -29,6 +29,8 @@ CI_YML = ROOT / ".github" / "workflows" / "ci.yml"
 WORKFLOWS = (RELEASE_YML, CI_YML)
 
 _RUN_LINE = re.compile(r"^(?P<indent>\s*)(?P<dash>- )?run:(?P<rest>.*)$")
+_USES_LINE = re.compile(r"^\s*(- )?uses:")
+_PINNED_USES = re.compile(r"\s*(- )?uses: [\w.-]+/[\w.-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+\s*")
 
 
 def _run_script(path: Path) -> subprocess.CompletedProcess[str]:
@@ -245,6 +247,16 @@ def test_workflow_run_blocks_contain_no_expressions(workflow: Path) -> None:
     assert bodies, f"no run: blocks found in {workflow.name}"
     offending = [body for body in bodies if "${{" in body]
     assert offending == [], f"{workflow.name} interpolates expressions in run: {offending}"
+
+
+@pytest.mark.parametrize("workflow", WORKFLOWS, ids=lambda p: p.name)
+def test_workflow_uses_are_pinned_to_full_sha(workflow: Path) -> None:
+    """A mutable tag lets an upstream retag run new code with the job's token."""
+    lines = workflow.read_text(encoding="utf-8").splitlines()
+    uses = [line for line in lines if _USES_LINE.match(line)]
+    assert uses, f"no uses: lines found in {workflow.name}"
+    unpinned = [line for line in uses if not _PINNED_USES.fullmatch(line)]
+    assert unpinned == [], f"{workflow.name} has uses: not pinned to a SHA + # vX.Y.Z"
 
 
 def test_run_body_extraction_covers_block_and_plain_scalars() -> None:
