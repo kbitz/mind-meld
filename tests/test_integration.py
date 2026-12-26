@@ -24,7 +24,7 @@ from typer.testing import CliRunner
 
 from mind_meld import cli as cli_module
 from mind_meld import config as config_module
-from mind_meld import core, events_tail, fsutil, initflow, pullflow, statusflow, synclog
+from mind_meld import core, events_tail, fsutil, initflow, pullflow, pullplan, statusflow, synclog
 from mind_meld import crypto as crypto_module
 from mind_meld import events as _mm_events
 from mind_meld import host_registry as _mm_host_registry
@@ -2889,9 +2889,10 @@ class TestDisabledSourcesTombstoneSuppression:
 
     def test_pull_ignores_previous_mm_retired_host_tombstone(self, tmp_path, monkeypatch):
         """Safety: a peer still on the previous mm publishes a gstack-extend
-        section and a hashed `gstack-extend:*` tombstone whose bytes match a
-        local file. This device's config still lists the block. `mm pull`
-        exits 0 and nothing under the local root is written, moved or
+        section (including a distinct peer-only file) and a hashed
+        `gstack-extend:*` tombstone whose bytes match a local file and dev-b's
+        seeded `peer_base` ledger. This device's config still lists the block.
+        `mm pull` exits 0 and nothing under the local root is written, moved or
         deleted."""
         storage_dir = tmp_path / "storage"
         claude_a = tmp_path / "a" / ".claude"
@@ -2904,6 +2905,8 @@ class TestDisabledSourcesTombstoneSuppression:
         self._write_retired_host_tree(root_b)
         doomed = "projects/myapp/notes.md"
         (root_a / doomed).unlink()  # the peer deleted this file under the previous mm
+        peer_only = "projects/myapp/peer-only.md"
+        (root_a / peer_only).write_bytes(b"peer only note\n")
 
         backend = self._bootstrap(storage_dir)
         register_device(backend, "dev-a", "A")
@@ -2935,6 +2938,7 @@ class TestDisabledSourcesTombstoneSuppression:
         assert runner.invoke(app, ["push"]).exit_code == 0
 
         doomed_bytes = self._RETIRED_HOST_FILES[doomed]
+        doomed_sha = hashlib.sha256(doomed_bytes).hexdigest()
         self._republish_as_previous_mm(
             backend,
             "dev-a",
@@ -2943,18 +2947,26 @@ class TestDisabledSourcesTombstoneSuppression:
                 f"gstack-extend:{doomed}": {
                     "deleted_at": datetime.now(timezone.utc).isoformat(),
                     "device_id": "dev-a",
-                    "sha256": hashlib.sha256(doomed_bytes).hexdigest(),
+                    "sha256": doomed_sha,
                 }
             },
             blobs=True,
         )
 
         self._activate(monkeypatch, config_b)
+        # Seed dev-b's peer_base ledger so Track 91A's ledger guard alone would
+        # permit deleting `doomed`; only retired-host handling keeps it safe.
+        ledger = pullplan.Ledger()
+        ledger.settle("dev-a", "gstack-extend", doomed, doomed_sha)
+        assert core.commit_ledger(ledger) is None
+
         before = self._tree(root_b)
         result = runner.invoke(app, ["pull"])
         assert result.exit_code == 0, result.output
         assert "mm: error" not in result.output
+        # Both `doomed` retention and `peer_only` non-creation are pinned here.
         assert self._tree(root_b) == before == self._RETIRED_HOST_FILES
+        assert not (root_b / peer_only).exists()
         assert list(claude_b.rglob("user_role.md")), "claude content should still pull"
 
     def test_source_vanishing_from_peer_manifest_deletes_nothing(self, tmp_path, monkeypatch):
@@ -9447,6 +9459,125 @@ class TestHeldFileRecheck:
         assert result.exit_code == 0
         assert calls == {"a.md": 2}
         assert helper._entry(env, helper.REL)["sha256"] == helper._digest("old bytes")
+
+    @staticmethod
+    def _privacy_source(tmp_path, source_name):
+        root = tmp_path / f"{source_name}_root"
+        if source_name == "grok":
+            cfg = {"name": "grok", "path": str(root), "type": "grok"}
+            return cfg, dict(cfg), "skills/demo/note.md"
+        if source_name == "muse":
+            cfg = {"name": "muse", "path": str(root), "type": "muse"}
+            return cfg, dict(cfg), "memory/personal/note.md"
+        if source_name == "codex-memory":
+            recheck_cfg = {"name": "codex-memory", "path": str(root), "type": "codex-memory"}
+            push_cfg = {
+                "name": "codex",
+                "path": str(root),
+                "type": "generic",
+                "include_dirs": ["skills"],
+                "include_files": ["AGENTS.md"],
+            }
+            return recheck_cfg, push_cfg, "memories_v2/MEMORY.md"
+        raise AssertionError(f"unexpected source {source_name!r}")
+
+    @pytest.mark.parametrize("source_name", ["grok", "muse", "codex-memory"])
+    @pytest.mark.parametrize("blocker", ["hardlink", "exclude_patterns", "nested_repo"])
+    def test_recheck_held_files_keeps_hardlink_or_excluded_path_held(
+        self, tmp_path, source_name, blocker
+    ):
+        cfg, _push_cfg, rel = self._privacy_source(tmp_path, source_name)
+        base = Path(cfg["path"]).resolve()
+        path = base / rel
+        path.parent.mkdir(parents=True)
+        path.write_text("new bytes")
+
+        link_copy = tmp_path / "extra-hardlink"
+        git_dir = None
+        if blocker == "hardlink":
+            os.link(path, link_copy)
+        elif blocker == "exclude_patterns":
+            cfg["exclude_patterns"] = [rel]
+        elif blocker == "nested_repo":
+            git_dir = make_git_checkout(path.parent)
+
+        local_manifest = {"sources": {source_name: {"base_path": str(base), "files": {}}}}
+        held = {source_name: {rel: "changed"}}
+        skips: list[tuple[str, str]] = []
+
+        _manifest_module.recheck_held_files(
+            local_manifest,
+            [cfg],
+            held,
+            max_file_size=52_428_800,
+            on_skip=lambda p, r: skips.append((p, r)),
+        )
+
+        assert rel not in local_manifest["sources"][source_name]["files"]
+        assert held[source_name] == {rel: "changed"}
+
+        # Positive control: once the blocker is cleared, recheck promotes the file.
+        if blocker == "hardlink":
+            link_copy.unlink()
+        elif blocker == "exclude_patterns":
+            cfg["exclude_patterns"] = []
+        elif blocker == "nested_repo":
+            assert git_dir is not None
+            shutil.rmtree(git_dir)
+
+        _manifest_module.recheck_held_files(
+            local_manifest,
+            [cfg],
+            held,
+            max_file_size=52_428_800,
+            on_skip=lambda p, r: skips.append((p, r)),
+        )
+
+        assert local_manifest["sources"][source_name]["files"][rel][
+            "sha256"
+        ] == TestHeldFiles75A._digest("new bytes")
+        assert held[source_name] == {}
+
+    @pytest.mark.parametrize("source_name", ["grok", "muse", "codex-memory"])
+    @pytest.mark.parametrize("blocker", ["hardlink", "nested_repo"])
+    def test_recheck_keeps_hardlink_or_nested_repo_held_on_attended_push(
+        self, tmp_path, monkeypatch, source_name, blocker
+    ):
+        monkeypatch.setattr(_manifest_module, "_CODEX_MEMORY_OWN_ID", None)
+        monkeypatch.setattr(_manifest_module, "_CODEX_MEMORY_HOME", None)
+        recheck_cfg, push_cfg, rel = self._privacy_source(tmp_path, source_name)
+        path = Path(recheck_cfg["path"]) / rel
+        path.parent.mkdir(parents=True)
+        path.write_text("old bytes")
+
+        helper = TestHeldFiles75A()
+        env = helper._prepare(tmp_path, monkeypatch, extra_sources=[push_cfg])
+        monkeypatch.setattr(cli_module, "_HELD_RECHECK_SETTLE_S", 0, raising=False)
+        assert helper._push().exit_code == 0
+        assert helper._entry(env, rel, source_name)["sha256"] == helper._digest("old bytes")
+
+        path.write_text("new bytes")
+        calls = helper._scan_flaky(monkeypatch, {path.name}, times=2)
+        waits: list[float] = []
+
+        def settle(seconds):
+            waits.append(seconds)
+            if blocker == "hardlink":
+                os.link(path, tmp_path / "extra-hardlink")
+            else:
+                make_git_checkout(path.parent)
+
+        monkeypatch.setattr(cli_module.time, "sleep", settle)
+        seen = helper._spy_core(monkeypatch)
+        result = helper._push()
+
+        assert result.exit_code == 0, result.output
+        assert waits == [0]
+        assert calls == {path.name: 3 if blocker == "hardlink" else 2}
+        assert "1 file held." in result.stdout
+        assert seen[0].held == [(source_name, rel, "changed")]
+        assert helper._entry(env, rel, source_name)["sha256"] == helper._digest("old bytes")
+        assert not helper._blob_exists(env, helper._digest("new bytes"))
 
 
 @pytest.fixture
