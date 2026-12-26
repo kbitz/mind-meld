@@ -39,10 +39,14 @@ jobs:
 
       - name: Read version from pyproject.toml
         id: ver
+        # tomllib reads exactly [project].version (not the first `version = `
+        # line in any table), and the strict SemVer check keeps the version,
+        # and so the tag, to [0-9A-Za-z.-] before any later step uses it.
+        # Later steps receive step outputs through env:, never through an
+        # expression inside run:, so the shell never parses them as code.
         run: |
-          version=$(grep -E '^version = ' pyproject.toml | head -1 | cut -d'"' -f2)
-          if [ -z "$version" ]; then
-            echo "::error::Could not parse version from pyproject.toml"
+          if ! version=$(python3 .github/scripts/release_version.py pyproject.toml); then
+            echo "::error::pyproject.toml [project].version is missing or not strict SemVer (MAJOR.MINOR.PATCH[-prerelease]). Fix the version and push again."
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -53,8 +57,9 @@ jobs:
         id: check
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.ver.outputs.tag }}
         run: |
-          tag="${{ steps.ver.outputs.tag }}"
+          tag="$RELEASE_TAG"
           if git rev-parse "$tag" >/dev/null 2>&1; then
             echo "tag_exists=true" >> "$GITHUB_OUTPUT"
             echo "Tag $tag already exists locally"
@@ -78,8 +83,10 @@ jobs:
         # is this step failing on a missing/empty section — which it
         # shouldn't even be running.
         if: ${{ steps.check.outputs.tag_exists == 'false' || steps.check.outputs.release_exists == 'false' }}
+        env:
+          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
         run: |
-          version="${{ steps.ver.outputs.version }}"
+          version="$RELEASE_VERSION"
           notes_file="${RUNNER_TEMP}/release-notes.md"
           awk -v ver="$version" '
             $0 ~ "^## \\[" ver "\\]" { flag = 1; next }
@@ -100,8 +107,10 @@ jobs:
 
       - name: Create + push tag
         if: steps.check.outputs.tag_exists == 'false'
+        env:
+          RELEASE_TAG: ${{ steps.ver.outputs.tag }}
         run: |
-          tag="${{ steps.ver.outputs.tag }}"
+          tag="$RELEASE_TAG"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git tag "$tag"
@@ -112,11 +121,13 @@ jobs:
         if: steps.check.outputs.release_exists == 'false'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.ver.outputs.tag }}
+          NOTES_FILE: ${{ steps.notes.outputs.notes_file }}
         run: |
-          tag="${{ steps.ver.outputs.tag }}"
+          tag="$RELEASE_TAG"
           gh release create "$tag" \
             --title "$tag" \
-            --notes-file "${{ steps.notes.outputs.notes_file }}"
+            --notes-file "$NOTES_FILE"
 
       - name: Advance latest branch to released commit
         # The `latest` branch is the moving ref that `pipx install …@latest`
@@ -144,8 +155,10 @@ jobs:
         #
         # `latest` is NOT a protected branch, so the workflow token can push
         # to it directly (unlike main).
+        env:
+          RELEASE_TAG: ${{ steps.ver.outputs.tag }}
         run: |
-          tag="${{ steps.ver.outputs.tag }}"
+          tag="$RELEASE_TAG"
           if ! git rev-parse "$tag^{commit}" >/dev/null 2>&1; then
             echo "::warning::Skipping latest-advance: tag $tag is not in this checkout. latest stays put so it never tracks an untagged commit."
             exit 0

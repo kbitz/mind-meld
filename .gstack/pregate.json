@@ -4,7 +4,15 @@
     "tests/test_init_auto_pin.py": [],
     ".gstack/secret-dispositions.json": [],
     ".github/workflows/ci.yml": [
+      "tests/test_docs_routing.py",
+      "tests/test_release_workflow.py"
+    ],
+    ".github/workflows/release.yml": [
+      "tests/test_release_workflow.py",
       "tests/test_docs_routing.py"
+    ],
+    ".github/scripts/release_version.py": [
+      "tests/test_release_workflow.py"
     ],
     "docs/SPEC.md": [],
     "tests/fixtures/cli_surface_1_x.json": [],
