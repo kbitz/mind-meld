@@ -2,6 +2,25 @@
 
 All notable changes to Mind Meld will be documented in this file.
 
+## [2.0.3] - 2026-12-26
+
+Version 2.0.3 makes an attended `mm push` finish all pending capture in one run and removes gstack-extend host support and iCloud Drive storage.
+
+### Changed
+
+- An attended `mm push` now finishes all pending capture in one run with no overall time cap, whether you start it yourself or through an agent, so a large backlog can take longer. Files that changed while push read them get one more check before publication, and files still changing or missing wait for the next push.
+
+### Removed
+
+- mm no longer syncs `~/.gstack-extend` or offers it at `mm init`.
+- iCloud Drive storage support and the handling of iCloud-style conflict copies (`filename 2.ext`, `mm-crypto-init 2`) are removed.
+
+### Upgrade notes
+
+- mm ignores `attended_capture_cap_ms` in `[retro]`; remove it at your convenience. `capture_budget_ms` and `host_usage_interactive_budget_ms` now apply only to `mm init` and background catch-up.
+- Upgrading moves and deletes nothing under `~/.gstack-extend` on any machine. A `gstack-extend` entry left in `config.toml` is ignored without error, and `mm migrate-config` removes it (the next attended `mm push` or `mm pull` also offers to). Skill folders gstack-extend rendered under `~/.codex/skills` or `~/.gemini/config/skills` may now sync as new files; see [gstack-extend removed](README.md#gstack-extend-removed) to find them.
+- Move any machine still on iCloud Drive onto the Syncthing fleet by running `mm init`. Until then, a `config.toml` that points at an iCloud Drive folder loads as a plain local folder, and iCloud conflict copies there are ignored.
+
 ## [2.0.2] - 2026-12-04
 
 Version 2.0.2 syncs the documents Antigravity writes inside each conversation folder and leaves that conversation's transcripts, step outputs, scratch files and uploads on the machine that wrote them.
