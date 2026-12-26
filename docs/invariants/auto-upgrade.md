@@ -14,6 +14,7 @@ Read BEFORE editing any of these:
 - `src/mind_meld/pullhistory.py` — `append_self_upgrade` and `verb: "self-upgrade"` row class
 - `pyproject.toml` — version source of truth; bumping triggers the next-tag release
 - `.github/workflows/release.yml` — the "Advance latest branch" step (moving ref for upgrades)
+- `.github/scripts/release_version.py` — the Release workflow's version reader (tomllib, strict SemVer)
 - `README.md` — Install / Upgrading sections (must stay `@latest`, never `@vX.Y.Z`)
 - `src/mind_meld/lockfile.py` — `acquire_lock` / `release_lock`
 
@@ -603,6 +604,10 @@ after a push to `main` touching `pyproject.toml` or `CHANGELOG.md`.
   `MM_RELEASE` in `bin/bootstrap` (`tests/test_bootstrap.py::TestBootstrapContract::test_release_literal_matches_version_file`)
   to the same version, add the matching `CHANGELOG.md` entry,
   then merge through the approved PR workflow.
+  The version must be strict SemVer `MAJOR.MINOR.PATCH` with an optional
+  `-prerelease`: `release.yml` reads `[project].version` with `tomllib` through
+  `.github/scripts/release_version.py` and fails the run on anything else, so a
+  four-part version like the historical `0.12.34.1` no longer publishes.
   The Release workflow creates missing tag/Release artifacts and advances
   `latest` only when that tag points at the merged commit. Verify the workflow,
   tag and Release after merge; /ship does not manually tag. Fleet sees the
